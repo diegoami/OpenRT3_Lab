@@ -96,7 +96,8 @@ class RT3(Game):
         c = struct.unpack('<12f', self.read(self.get(TRACKS, i) + 0x14, 48)); return [(round(c[k] / 92, 3), round(c[k + 1] / 92, 3), round(c[k + 2] / 92, 3)) for k in (0, 3, 6, 9)]
     def center(self, i):
         e = self.track_ends(i); return sum(p[0] for p in e) / 4, sum(p[2] for p in e) / 4
-    def lay(self, start, x1, y1, kind=1, radius=1.0, bridge=0):
+    WOOD, STONE, STEEL = 3, 1, 0
+    def lay(self, start, x1, y1, kind=1, radius=1.0, bridge=WOOD):
         """track from the piece `start` to a point, as one drag of the tool does; the last piece and its price, or None"""
         x0, y0 = self.center(start); a = lambda v: struct.pack('<f', v)
         m = bytearray(0x4c); m[0:4] = struct.pack('<i', self.me); m[4] = self.co; m[5] = kind; m[6:10] = struct.pack('<i', 1)
@@ -254,7 +255,9 @@ class RT3(Game):
     def lay_along(self, points, start, end=None, log=None):
         """track from the piece `start` by way of the points (cells), round whatever stands there; ends at the piece `end` if given.
         (last piece, spent, how near it came to the last point)"""
-        here, cash = start, self.cash(); goal = self.center(end) if end else points[-1]; via = list(points[:-1]) + [goal]; f = self.blocked()
+        here, cash = start, self.cash(); goal = self.center(end) if end else points[-1]; f = self.blocked(); wet = self.water()
+        dry = lambda p: not any((int(p[0]) + a, int(p[1]) + b) in wet for a in range(-2, 3) for b in range(-2, 3))
+        via = [p for p in points[:-1] if dry(p) or math.dist(p, goal) < 6] + [goal]      # no drag ends beside water: a bridge's ramp cannot be built on
         def heading():
             c = self.center(here); n = [k for k in self.links(here)[:2] if k != -1]
             if len(n) != 1: return None
@@ -265,9 +268,9 @@ class RT3(Game):
                 c = self.center(here); left = math.dist(c, v)
                 if left < (0.15 if last else 1.5): break
                 w = self.way(f, c, v) or self.way(f, c, v, air=1) or [c, v]; q = w[1]; d = math.dist(c, q); moved = False
-                for reach in (5.5, 3.5, 2.0, 1.2):
-                    if d < reach and reach != 5.5 and d < reach * 0.6: continue
-                    t = min(1, reach / d) if d else 1; r = self.lay(here, c[0] + (q[0] - c[0]) * t, c[1] + (q[1] - c[1]) * t)
+                at = [(c[0] + (q[0] - c[0]) * t / d, c[1] + (q[1] - c[1]) * t / d) for t in (d, 14, 11.5, 9.5, 8, 6.5, 5, 3.5, 2.4, 1.3) if t <= d and t <= 16]
+                for x in [x for x in at if dry(x)] + [x for x in at if not dry(x)]:
+                    r = self.lay(here, *x)
                     if r and math.dist(self.center(r[0]), c) > 0.2: here = r[0]; moved = True; break
                 if end and self.same_net(here, end) and here != start: 
                     if math.dist(self.center(here), goal) < 2: return here, cash - self.cash(), 0.0
@@ -278,3 +281,12 @@ class RT3(Game):
                 tries += 1
             if log: log(no, [round(x, 1) for x in v], [round(x, 1) for x in self.center(here)], round(cash - self.cash()))
         return here, cash - self.cash(), math.dist(self.center(here), goal)
+    _wet = None
+    def water(self):
+        """the cells with water in or beside them"""
+        if self._wet is None:
+            m = self.u32(0x62c120); w, h, st = self.i32(m + 0x2155), self.i32(m + 0x2159), self.i32(m + 0x15dd); p = self.u32(m + 0x165d); b = b''
+            while len(b) < st * h * 3: b += self.read(p + len(b), min(200000, st * h * 3 - len(b)))
+            here = {(x, y) for y in range(h) for x in range(w) if b[(st * y + x) * 3] & 7}
+            self._wet = {(x + i, y + j) for x, y in here for i in (-1, 0, 1) for j in (-1, 0, 1)}
+        return self._wet

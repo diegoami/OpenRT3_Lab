@@ -78,10 +78,11 @@ def lay_line(L):
         s = stations[ends[0][1]]; r = g.place_near(bt[SIZE[s['size']]], *s['at'], s['heading'], reach=5, turns=(0, math.pi / 4, -math.pi / 4, math.pi / 2)); assert r, 'no place for the first station'
         S[s['k']] = g.station_id(r[0]); say('   station', s['k'], g.text(g.get(STATIONS, S[s['k']]) + 0x46b), 'beside its place by', round(r[4], 2)); have[0] = True
     if not have[0]: pts, ends, have = pts[::-1], ends[::-1], have[::-1]
-    start = end_near(ends[0][1], pts[1]) if ends[0][0] == 'station' else net_piece(ends[0][1], 9)
+    away = lambda ps: next((p for p in ps if math.dist(p, ps[0]) > 9), ps[-1])
+    start = end_near(ends[0][1], away(pts)) if ends[0][0] == 'station' else net_piece(ends[0][1], 9)
     if start is None: return 'no start'
     goal = None; hard = ()
-    if have[1]: goal = end_near(ends[1][1], pts[-2]) if ends[1][0] == 'station' else net_piece(ends[1][1], 9)
+    if have[1]: goal = end_near(ends[1][1], away(pts[::-1])) if ends[1][0] == 'station' else net_piece(ends[1][1], 9)
     far = pts[-1]
     if not goal:        # into the town by the free strip nearest to its middle, with track on both sides of the station
         if ends[1][0] == 'at':   # a junction with a line that is not there yet: the town beside it
@@ -94,7 +95,7 @@ def lay_line(L):
         if not w: hard = [s]; say('   no free strip into town')
     via = [pts[0]]
     for p in pts[1:]:       # the way of the recording, a point every few cells, long straight parts cut
-        n = int(math.dist(via[-1], p) / 5.0)
+        n = int(math.dist(via[-1], p) / 8.0)
         if n: q = via[-1]; via += [(q[0] + (p[0] - q[0]) * k / n, q[1] + (p[1] - q[1]) * k / n) for k in range(1, n + 1)]
     before = g.cash(); here, spent, off = g.lay_along(via[1:] + list(hard) if hard else via[1:] + [pts[-1]], start, goal)
     if goal:
@@ -117,7 +118,7 @@ def buy_works(i):
 
 def price(i):
     k = i['kind']
-    if k == 'line': return i['line']['cost'] * 1.15
+    if k == 'line': return i['line']['cost'] * 1.2
     if k == 'buy-industry': return min(meant[i['n']]['about']['price'], 10**7) * 0.8
     if k == 'buy-train': return i['cash'] - i['after'] + 5000
     if k == 'build-service': return i['cash'] - i['after'] + 5000
@@ -144,11 +145,14 @@ def do(i):
             return None if k == 'assign-schedule' and v['train'] not in gone else True
         if k == 'assign-schedule' and not all(x in S for x in stops_of(i)): return None
     if k == 'build-service' and (g.count(TRACKS) == 0 or net_piece(i['at'], 6) is None): return None
-    if price(i) > g.cash(): return False
+    if price(i) > g.cash(): return False if k != 'buy-train' else None
     if k == 'line':
-        say(f"{g.date()} line {L['k']} cash {g.cash():.0f} recorded cost {L['cost']:.0f} recorded {1875 + L['tick'] // 360}"); r = lay_line(L); L['done'] = r == 'ok'; say('  ', r, 'cash', round(g.cash())); g.shot_line(L, out) if 0 else None; return True
+        say(f"{g.date()} line {L['k']} cash {g.cash():.0f} recorded cost {L['cost']:.0f} recorded {1875 + L['tick'] // 360}"); r = lay_line(L); L['done'] = r == 'ok'; say('  ', r, 'cash', round(g.cash())); i['tries'] = i.get('tries', 0) + 1
+        if g.cash() < 0: say('   OVERDRAWN: a player could not have laid this')
+        x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.run(3); g.shot(f"{out}/line-{L['k']:02d}-{i['tries']}.png")
+        return None if r != 'ok' and i['tries'] < 6 else True
     if k == 'buy-industry':
-        r = buy_works(i); i['tries'] = i.get('tries', 0) + 1; return r or (True if i['tries'] > 6 else False)
+        r = buy_works(i); i['tries'] = i.get('tries', 0) + 1; return r or (True if i['tries'] > 12 else None)
     if k == 'sell-industry':
         if v['works'] in owned and g.valid(owned[v['works']]): b = owned[v['works']]; g.sell_industry(b, g.f32(g.get(BUILDINGS, b) + 0x27a) / 2); say('   sold', b)
         return True
@@ -185,6 +189,9 @@ while g.date()[0] < until:
     y, m, d = g.date()
     if (y, m) != last:
         last = (y, m); tick = (y - 1875) * 360 + (m - 1) * 30; rest = []; stuck = False
+        # trains for the lines that stand come before saving for the next line
+        for i in [i for i in todo if i['kind'] == 'buy-train' and i['tick'] <= tick]:
+            if do(i): todo.remove(i)
         for n, i in enumerate(todo):
             if i['tick'] > tick: rest += todo[n:]; break
             if stuck and price(i) > 0: rest.append(i); continue
