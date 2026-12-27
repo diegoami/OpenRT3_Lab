@@ -172,7 +172,7 @@ def do(i):
         if not g.valid(t, COMPANIES): left = 'that company is gone'; return True
         n = g.i32(g.get(COMPANIES, t) + 0x47); val = g.value(t); split = n / 20000; bid = math.ceil(max(v['price'] / split, val + 1)) if 'more' not in i else math.ceil(val * i['more']); need = bid * n
         if month() < i.get('again', 0): return None
-        while g.cash() < need + 20000 and g.can_borrow():
+        while g.cash() < need + 20000 <= g.cash() + 980000 and g.can_borrow():
             g.bond(); say(f'{g.date()} a bond for the offer, cash {g.cash():.0f} of {need}')
         if g.cash() < need + 20000: i['again'] = month() + 1; return False if need < g.cash() * 1.4 else None
         won = g.offer(t, bid); say(f'{g.date()} offer for company {t}: {bid} a share, worth {val:.0f}, {n} shares:', 'ACCEPTED' if won else 'refused', 'cash', round(g.cash()), g.said)

@@ -64,7 +64,9 @@ class Planner:
         def again():             # after a lost piece: the game anew, and the drags so far
             old = drags[:]; drags.clear(); w.lay = lay; self.load(self.year); mine = {}
             for s, x, y, piece, end in old:
-                s = mine.get(s, s); r = lay(s, x, y); mine[piece] = r[0]; drags.append((s, x, y, r[0], w.center(r[0])))
+                s = mine.get(s, s); r = lay(s, x, y)
+                if not r: raise Fault('a drag does not repeat')
+                mine[piece] = r[0]; drags.append((s, x, y, r[0], w.center(r[0])))
             w.lay = noted; return drags[-1][3] if drags else start
         w.restore = again; w.lay = noted
         try: here, spent, off = w.lay_along(body + tail, start, goal, None, worth, avoid)

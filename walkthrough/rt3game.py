@@ -222,7 +222,7 @@ class RT3(Game):
         for _ in range(40):
             if not self.modal(): return
             if note: note(self)
-            self.key(0xd); self.cmd(f'run 4 33')
+            self.key(0x1b if any('Upgrade selected trains:' in x for w in self.texts() or [] for x in w) else 0xd); self.cmd(f'run 4 33')
         raise RuntimeError('a dialog stays open')
     # ---- where track can lie
     def blocked(self):
