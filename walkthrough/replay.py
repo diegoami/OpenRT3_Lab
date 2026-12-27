@@ -41,11 +41,11 @@ for o in kept:
     else:
         if k == 'build-service': o['at'] = (v['at'][0] / C, v['at'][1] / C)
         items.append(o)
-buys = 0
+buys = 0; skipped = []
 for i in items:
     if i['kind'] == 'buy-train': buys += 1; i['train'] = buys
 for k in [int(k) for k in opt.get('--skip', '').split(',') if k]:       # lines that the goal does not need
-    items = [i for i in items if not (i['kind'] == 'line' and i['line']['k'] == k)]
+    skipped += [i for i in items if i['kind'] == 'line' and i['line']['k'] == k]; items = [i for i in items if not (i['kind'] == 'line' and i['line']['k'] == k)]
 for a in [a.split(':') for a in opt.get('--from', '').split(',') if a]:       # line 13:12 starts at station 12 and goes straight to its town
     L = lines[int(a[0])]; t = next(e for e in L['ends'] if e[0] == 'station' and e[1] >= 0 and all(('station', e[1]) not in M['ends'] or M is L for M in lines[:L['k']])); f = ('station', int(a[1]))
     L['own'] = True; L['ends'] = [f, t]; L['points'] = [stations[f[1]]['at'], stations[t[1]]['at']]
@@ -128,11 +128,27 @@ def price(i):
     if k == 'buy-access': return i['cash'] - i['after']
     return 0
 def joins(L): return g.count(TRACKS) == 0 and L['k'] == first or g.count(TRACKS) > 0 and any(e[0] == 'at' and net_piece(e[1], 9) or e[0] == 'station' and e[1] in S for e in L['ends'])
+def borrow_early(need):
+    """the recording's next bond, taken now if it closes the gap to a line that waits"""
+    i = next((i for i in todo if i['kind'] == 'issue-bond' and not i.get('early')), None)
+    if not i or not 0 < need - g.cash() < 480000 or not g.can_borrow(): return False
+    g.bond(); i['early'] = True; book_order(i, 'given', 'brought forward', g.cash()); return g.cash() >= need
+def book_order(i, what, why, before):
+    """one line for each order: number, order, month in the recording, month here, what became of it, money there and here"""
+    t = i['tick']; y, m, d = g.date()
+    orders.write(f"{i['n']}\t{i['kind']}\t{1875 + t // 360}-{t % 360 // 30 + 1:02d}\t{f'{y}-{m:02d}' if what == 'given' else '-'}\t{what}\t{why}\t{i['cash'] - i['after']:.0f}\t{before - g.cash():.0f}\n"); orders.flush()
+def act(i):
+    global left
+    if i.get('early'): return True
+    left = ''; before = g.cash(); r = do(i)
+    if r is True: book_order(i, 'left out' if left else 'given', left, before)
+    return r
 def stops_of(i): return [s - 1000000 for s in i['v']['stops']]
 def do(i):
     """True: done or dropped. False: not yet, and nothing after it that costs money. None: not yet, the rest may go on"""
     k, v = i['kind'], i['v']
-    if k in ('buy-shares', 'double-track'): return True
+    global left
+    if k in ('buy-shares', 'double-track'): left = 'not done by this script'; return True
     if k == 'line':
         L = i['line']
         if not joins(L): return None
@@ -146,38 +162,46 @@ def do(i):
             if g.cash() < fee + L['track'] * 1.2: return False
             for t in lack: say(f"{g.date()} access to {g.territories()[t]} for {g.access_price(t):.0f}"); g.buy_access(t, g.access_price(t))
         need = L['need'] if 'need' in L else L['track'] * 0.7
-        if g.cash() < need: return False
+        again = 'need' in L and month() - L['tried'] >= 6 and g.cash() > L['track'] * 0.9
+        if g.cash() < need and borrow_early(need): say(f"{g.date()} the next bond is brought forward for line {L['k']}")
+        if again: L['how'] = None
+        elif g.cash() < need: return False
         if 'tried' in L and month() - L['tried'] < 12 and not L.get('plan'): return None
         say(f"{g.date()} line {L['k']} cash {g.cash():.0f} recorded cost {L['cost']:.0f} recorded {1875 + L['tick'] // 360}"); L['tried'] = month()
         if not plan_line(L): say('   no way found'); return None
-        if L['plan'][0] * 1.02 + 10000 > g.cash(): L['need'] = L['plan'][0] * 1.05 + 20000; say(f"   waits for {L['need']:.0f}"); return False
+        keepback = min(50000, 25000 * sum(1 for j in todo if j['kind'] == 'buy-train' and L['tick'] <= j['tick'] <= L['tick'] + 90)) if len(T) else 0
+        if L['plan'][0] * 1.02 + 10000 + keepback > g.cash():
+            L['need'] = L['plan'][0] * 1.03 + 20000 + keepback; say(f"   waits for {L['need']:.0f}")
+            if not borrow_early(L['need']): return False
+            say(f"{g.date()} the next bond is brought forward for line {L['k']}")
         r = lay_line(L); L['done'] = r == 'ok'; say('  ', r, 'cash', round(g.cash()))
         if g.cash() < 0: say('   OVERDRAWN: a player could not have laid this')
         x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.picture(f"{out}/line-{L['k']:02d}.png"); return True if r == 'ok' else None
     if k == 'buy-train':
-        if i['train'] in gone: return True
+        if i['train'] in gone: left = 'its train was retired before'; return True
         s = sched[i['train']][0]
         if not all(x in S for x in stops_of(s)): return None
     if k in ('assign-schedule', 'retire-train', 'choose-cargo'):
         if k == 'assign-schedule' and i is sched[v['train']][0]: return True
         if v['train'] in T and not g.valid(T[v['train']], TRAINS): say('   train', v['train'], 'is gone'); del T[v['train']]; gone.add(v['train'])
         if v['train'] not in T:
-            if k == 'retire-train': gone.add(v['train']); return True
-            return None if k == 'assign-schedule' and v['train'] not in gone else True
+            if k == 'retire-train': gone.add(v['train']); left = 'its train was never bought'; return True
+            if k == 'assign-schedule' and v['train'] not in gone: return None
+            left = 'its train is not there'; return True
         if k == 'assign-schedule' and not all(x in S for x in stops_of(i)): return None
     if k == 'build-service' and (g.count(TRACKS) == 0 or net_piece(i['at'], 6) is None): return None
     if price(i) > g.cash(): return False if k != 'buy-train' else None
     if k == 'buy-industry':
-        r = buy_works(i); i['tries'] = i.get('tries', 0) + 1; return r or (True if i['tries'] > 12 else None)
+        r = buy_works(i); i['tries'] = i.get('tries', 0) + 1; left = '' if r else 'nothing like it for sale'; return r or (True if i['tries'] > 12 else None)
     if k == 'sell-industry':
         if v['works'] in owned and g.valid(owned[v['works']]): b = owned[v['works']]; g.sell_industry(b, g.f32(g.get(BUILDINGS, b) + 0x27a) / 2); say('   sold', b)
         return True
     if k == 'issue-bond':
-        if not g.can_borrow(): i['late'] = i.get('late', 0) + 1; return None if i['late'] < 36 else True
+        if not g.can_borrow(): i['late'] = i.get('late', 0) + 1; left = 'the bank refused for three years'; return None if i['late'] < 36 else True
         say(f'{g.date()} bond at {g.bond():.3f}'); return True
     if k == 'repay-bond':
         b = g.bonds()
-        if not b: return True
+        if not b: left = 'no bond open'; return True
         g.repay(max(range(len(b)), key=lambda q: b[q][2])); say(f'{g.date()} repaid'); return True
     if k == 'buy-access' and g.has_access(v['territory']): return True
     if k == 'buy-access': p = g.access_price(v['territory']); say(f"{g.date()} access to {g.territories()[v['territory']]} for {p:.0f}"); g.buy_access(v['territory'], p); return True
@@ -199,9 +223,11 @@ def do(i):
 def month(): y, m, d = g.date(); return y * 12 + m
 gone = set(); shots = 0; hauls = []
 def note(g):
-    global shots
+    global shots, until
     shots += 1
-    t = g.texts(); t and t[-1] != ['Exit'] and say(f'{g.date()} the game says:', ' / '.join(x.replace(chr(10), ' ')[:300] for x in (t[-1] if t else [])))
+    t = g.texts()
+    if t and any('GOLD!' in x for w in t for x in w): until = min(until, g.date()[0] + 1)
+    t and t[-1] != ['Exit'] and say(f'{g.date()} the game says:', ' / '.join(x.replace(chr(10), ' ')[:300] for x in (t[-1] if t else [])))
     if shots < int(opt.get('--dialogs', 60)) or t and any('GOLD' in x or 'linked' in x or 'onnected' in x for w in t for x in w):
         g.drawing(True); g.cmd('run 12 33'); g.shot(f'{out}/dialog-{g.date()[0]}-{g.date()[1]:02d}-{shots:02d}.png', False); g.drawing(False)
 # a train is due as long after its two stations stand as it was in the recording
@@ -222,6 +248,7 @@ if '--bench' in opt:          # only the laying, with plenty of money and no tim
         if r == 'ok': L['done'] = True; left.remove(L); x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.picture(f"{out}/bench-{L['k']:02d}.png")
         else: L['failed'] = True
     say('left', [L['k'] for L in left]); sys.exit()
+orders = open(f'{out}/orders.tsv', 'a' if '--resume' in opt else 'w'); left = ''; [book_order(i, 'left out', 'the goal does not need this line', g.cash()) for i in skipped]
 todo = list(items); last = None; ledger = open(f'{out}/ledger.tsv', 'w'); rec_cash = [(i['tick'], i['cash']) for i in items]; t0 = time.time()
 def keep(name):          # the game and what this script knows, to go on from
     g.save(f'{name}.gms'); pickle.dump((todo, lines, stations, S, T, owned, born, gone, hauls, sched, items), open(f'{out}/{name}.pickle', 'wb'))
@@ -239,11 +266,11 @@ while g.date()[0] < until:
         # trains for the lines that stand come before saving for the next line
         for x in S: born.setdefault(x, tick)
         for i in [i for i in todo if i['kind'] == 'buy-train' and due(i) <= tick]:
-            if do(i): todo.remove(i)
+            if act(i): todo.remove(i)
         for n, i in enumerate(todo):
             if i['tick'] > tick: rest += todo[n:]; break
             if stuck and price(i) > 0: rest.append(i); continue
-            r = do(i)
+            r = act(i)
             if r is None: rest.append(i)
             elif r is False: rest.append(i); stuck = True
         todo = rest
@@ -262,3 +289,5 @@ while g.date()[0] < until:
         if m == 1: say(f'--- {y} cash {g.cash():.0f} (recorded {rc:.0f}) trains {g.count(TRAINS)} stations {len(S)} lines {sum(L["done"] for L in lines)} works {len(owned)} waiting {sum(i["tick"] <= tick for i in todo)} bonds {len(g.bonds())} | {time.time() - t0:.0f} s'); g.picture(f'{out}/year-{y}.png'); keep(f'{os.path.basename(out)}-{y}')
     if g.i32(g.u32(WORLD) + 0x19) != 5: g.speed(5)          # a report at the year's end leaves the game paused
     g.advance(int(opt.get('--ms', 66)), 10, note)
+for i in todo:
+    if not i.get('early'): book_order(i, 'never given', 'the game ended first', g.cash())

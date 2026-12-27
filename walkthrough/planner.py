@@ -97,12 +97,13 @@ class Planner:
                 if self.last and len(bad.get(how, ())) < 14: near.append((self.short, how))
                 if self.last: bad.setdefault(how, []).append(self.last[-1])
             elif not best or r[0] < best[0]: best = (*r, how)
-        enough = lambda: best and (best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or n > 8)
+        enough = lambda: best and (best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or n > 8 and best[0] < L['track'] * 1.35 + (200000 if best[2] else 0) or n > 16)
         for how in ways[:32]:
             one(how)
             if enough() or hint and how == hint and best: break
         # nothing came through: on with those that came nearest, past the places where they stuck
-        while not best and near and n < tries:
+        dear = lambda: best and best[0] > L['track'] * 1.25 + (200000 if best[2] else 0)
+        while near and n < tries and (not best or dear() and n < 40 and min(near)[0] < 4):
             near.sort(key=lambda c: c[0]); short, how = near.pop(0); one(how)
         self.say(f'   plan after {n} tries:', f'{best[0]:.0f} by {best[3]}' if best else why); return best
 def carry_out(g, plan, say=lambda *x: None):
