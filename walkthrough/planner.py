@@ -6,11 +6,15 @@ import math
 from rt3game import *
 
 class Planner:
-    loud = False
+    loud = False; reboot = None; hs = None
     def __init__(self, twin, stations, kinds, say=lambda *x: None): self.h, self.stations, self.kinds, self.say = twin, stations, kinds, say
     def load(self, year):
         h = self.h; self.year = year
-        if h.u32(WORLD): h.menu()
+        try:
+            if h.u32(WORLD): h.menu()
+        except (Fault, OSError, EOFError):        # the second game has broken down: a fresh one
+            if not self.reboot: raise
+            self.say('      (the second game is started anew)'); self.reboot(h)
         h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start('plan.gms'); h._wet = None; h.speed(0); h.drawing(False); h.advance(33, 1)
         h.book(0xd, 2e7)
     def starts(self, w, c, p, reach=12, most=8):
@@ -49,6 +53,9 @@ class Planner:
                 if n: a = c[-1]; c += [(a[0] + (p[0] - a[0]) * k / n, a[1] + (p[1] - a[1]) * k / n) for k in range(1, n + 1)]
             body = c[1:]
         elif guide == 'direct': body = []
+        elif guide == 'gentle':
+            if self.hs is None: self.hs = w.heights()
+            body = (w.gentle(w.center(start), tail[0], self.hs) or [0, 0])[1:-1]
         drags = []; lay = w.lay
         def noted(s, x, y, **kw):
             r = lay(s, x, y, **kw)
@@ -69,10 +76,10 @@ class Planner:
         return spent + before - w.cash() + 4000 * r[2], drags, (town, r)
     def plan(self, L, S, year, hint=None, tries=60):
         """the cheapest way found: (price, drags, station, how)"""
-        ways = [(s, g, v, t, u) for u in (0, 1, 3) for t in (0, 1, 2, 3) for v in (26000, 60000, 100000) for g in ('dense', 'coarse', 'direct') for s in (0, 1, 2, 3, 4, 6, 8, 11, 14, 18) if s < 4 or g == 'direct' and t < 2]
+        ways = [(s, g, v, t, u) for u in (0, 1, 3) for t in (0, 1, 2, 3) for v in (26000, 60000, 100000) for g in ('dense', 'coarse', 'direct', 'gentle') for s in (0, 1, 2, 3, 4, 6, 8, 11, 14, 18) if s < 4 or g == 'direct' and t < 2]
         # plain and cheap first; tunnels go with a high price for each cell won
         ways = [c for c in ways if (c[4] > 0) == (c[2] > 26000)]
-        ways.sort(key=lambda c: min(c[0], 4) * 0.55 + max(0, c[0] - 4) * 0.1 + c[3] * 0.8 + {26000: 0, 60000: 0.9, 100000: 1.6}[c[2]] + (c[4] == 1) * 0.3 + ('dense', 'coarse', 'direct').index(c[1]) * 0.7)
+        ways.sort(key=lambda c: min(c[0], 4) * 0.55 + max(0, c[0] - 4) * 0.1 + c[3] * 0.8 + {26000: 0, 60000: 0.9, 100000: 1.6}[c[2]] + (c[4] == 1) * 0.3 + {'dense': 0, 'coarse': 0.7, 'gentle': 0.8, 'direct': 1.4}[c[1]] - (1.0 if L.get('own') and c[1] == 'gentle' else 0))
         if hint: ways.remove(hint); ways.insert(0, hint)
         best = None; why = {}; near = []; bad = {}; n = 0
         def one(how):

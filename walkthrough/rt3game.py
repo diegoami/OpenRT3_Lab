@@ -431,3 +431,29 @@ class RT3(Game):
             if line: out.append(line)
             w = self.u32(w + 0x54); k += 1
         return out
+    def heights(self):
+        """the ground's height in the middle of every cell, a list of columns"""
+        m = self.u32(0x62c120); w, h = self.i32(m + 0x2155), self.i32(m + 0x2159); return [[self.flt(0x448bd0, m, 0, x + 0.5, y + 0.5) for y in range(h)] for x in range(w)]
+    def gentle(self, p, q, hs, margin=30):
+        """a way from p to q over the gentlest ground, a point every few cells"""
+        import heapq
+        wet = self.water(); s, e = (int(p[0]), int(p[1])), (int(q[0]), int(q[1])); X, Y = len(hs), len(hs[0]); f = self.blocked()
+        x0, x1, y0, y1 = max(1, min(s[0], e[0]) - margin), min(X - 2, max(s[0], e[0]) + margin), max(1, min(s[1], e[1]) - margin), min(Y - 2, max(s[1], e[1]) + margin)
+        best = {s: 0.0}; came = {}; heap = [(0.0, s)]; done = set()
+        while heap:
+            _, c = heapq.heappop(heap)
+            if c in done: continue
+            done.add(c)
+            if c == e: break
+            for a in (-1, 0, 1):
+                for b in (-1, 0, 1):
+                    n = (c[0] + a, c[1] + b)
+                    if (a, b) == (0, 0) or not (x0 <= n[0] <= x1 and y0 <= n[1] <= y1): continue
+                    d = math.hypot(a, b); sl = abs(hs[n[0]][n[1]] - hs[c[0]][c[1]]) / (92 * d)
+                    if sl > 0.75: continue
+                    v = best[c] + d * (1 + (sl / 0.18) ** 2) + (2.5 if n in wet else 0) + (1.5 if f(n[0] + .5, n[1] + .5) else 0)
+                    if v < best.get(n, 1e9): best[n] = v; came[n] = c; heapq.heappush(heap, (v + math.dist(n, e), n))
+        if e not in came: return None
+        way = [e]
+        while way[-1] in came: way.append(came[way[-1]])
+        way.reverse(); return [p] + [(x + .5, y + .5) for x, y in way[2:-2:3]] + [q]

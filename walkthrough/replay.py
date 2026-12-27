@@ -48,7 +48,7 @@ for k in [int(k) for k in opt.get('--skip', '').split(',') if k]:       # lines 
     items = [i for i in items if not (i['kind'] == 'line' and i['line']['k'] == k)]
 for a in [a.split(':') for a in opt.get('--from', '').split(',') if a]:       # line 13:12 starts at station 12 and goes straight to its town
     L = lines[int(a[0])]; t = next(e for e in L['ends'] if e[0] == 'station' and e[1] >= 0 and all(('station', e[1]) not in M['ends'] or M is L for M in lines[:L['k']])); f = ('station', int(a[1]))
-    L['ends'] = [f, t]; L['points'] = [stations[f[1]]['at'], stations[t[1]]['at']]
+    L['own'] = True; L['ends'] = [f, t]; L['points'] = [stations[f[1]]['at'], stations[t[1]]['at']]
 sched = collections.defaultdict(list)
 for i in items:
     if i['kind'] == 'assign-schedule': sched[i['v']['train']].append(i)
@@ -75,6 +75,14 @@ def node_of(k): return g.u32(g.get(STATIONS, S[k]) + 8)
 twin = RT3(int(opt['--twin'].split(':')[0]), opt['--twin'].split(':')[1]); twin.run(5)
 planner = Planner(twin, stations, {k: bt[v] for k, v in SIZE.items()}, say)
 planner.loud = "--loud" in opt
+def reboot(h):
+    import subprocess
+    if '--reboot' not in opt: raise RuntimeError('the second game is gone')
+    subprocess.run(opt['--reboot'].split(), capture_output=True); port, disp = opt['--twin'].split(':'); new = RT3(int(port), disp); new.run(20)
+    lay, back = h.__dict__.get('lay'), h.__dict__.get('restore'); h.__dict__.clear(); h.__dict__.update(new.__dict__)
+    if lay: h.lay = lay
+    if back: h.restore = back
+planner.reboot = reboot
 def first_station(L):
     s = stations[L['ends'][0][1]]; r = g.place_near(bt[SIZE[s['size']]], *s['at'], s['heading'], reach=5, turns=(0, math.pi / 4, -math.pi / 4, math.pi / 2))
     S[s['k']] = g.station_id(r[0]); say('   station', s['k'], g.text(g.get(STATIONS, S[s['k']]) + 0x46b), 'beside its place by', round(r[4], 2))
@@ -194,7 +202,8 @@ def note(g):
     global shots
     shots += 1
     t = g.texts(); t and t[-1] != ['Exit'] and say(f'{g.date()} the game says:', ' / '.join(x.replace(chr(10), ' ')[:300] for x in (t[-1] if t else [])))
-    if shots < int(opt.get('--dialogs', 60)): g.shot(f'{out}/dialog-{shots:02d}.png', False)
+    if shots < int(opt.get('--dialogs', 60)) or t and any('GOLD' in x or 'linked' in x or 'onnected' in x for w in t for x in w):
+        g.drawing(True); g.cmd('run 12 33'); g.shot(f'{out}/dialog-{g.date()[0]}-{g.date()[1]:02d}-{shots:02d}.png', False); g.drawing(False)
 # a train is due as long after its two stations stand as it was in the recording
 first_seen = {}; born = {}
 for L in lines:
@@ -218,6 +227,10 @@ def keep(name):          # the game and what this script knows, to go on from
     g.save(f'{name}.gms'); pickle.dump((todo, lines, stations, S, T, owned, born, gone, hauls, sched, items), open(f'{out}/{name}.pickle', 'wb'))
 if '--resume' in opt:
     g.menu(); todo, lines, stations, S, T, owned, born, gone, hauls, sched, items = pickle.load(open(opt['--resume'] + '.pickle', 'rb')); planner.stations = stations
+    for a in [a.split(':') for a in opt.get('--from', '').split(',') if a]:
+        L = lines[int(a[0])]; L['ends'][0] = ('station', int(a[1])); L['own'] = True; L['points'] = [stations[e[1]]['at'] for e in L['ends']]
+        for i in items:
+            if i['kind'] == 'line' and i['line']['k'] == L['k']: assert i['line'] is L
     g.start(os.path.basename(opt['--resume']) + '.gms'); g.speed(0); g.drawing(False); g.advance(33, 1); g.speed(5); say('goes on from', g.date(), 'cash', round(g.cash()))
 while g.date()[0] < until:
     y, m, d = g.date()
