@@ -74,12 +74,29 @@ class Planner:
         kind = self.kinds[self.stations[town]['size']]; before = w.cash(); r = w.station_on_track(kind, *at, reach=6)
         if not r: return f'no station, {off:.1f} short'
         return spent + before - w.cash() + 4000 * r[2], drags, (town, r)
+    def repeat(self, r, how, L):
+        """the same drags without previews. Where one lands a little aside, that landing is what the plan says from then on"""
+        h = self.h; h.TUNNELS = how[4]; mine = {}; drags = []; before = h.cash()
+        for s, x, y, piece, end in r[1]:
+            s = mine.get(s, s); q = h.valid(s, TRACKS) and h.lay(s, x, y)
+            if not q or math.dist(h.center(q[0]), end) > 3: return None
+            mine[piece] = q[0]; drags.append((s, x, y, q[0], h.center(q[0])))
+        if not drags: return None
+        st = r[2]; extra = 0
+        if st:
+            q = h.station_on_track(self.kinds[self.stations[st[0]]['size']], *self.stations[st[0]]['at'], reach=7)
+            if not q: return None
+            st = (st[0], q); extra = 4000 * q[2]
+        elif not h.same_net(drags[-1][3], drags[0][0]) or not self.met(drags, L): return None
+        return before - h.cash() + extra, drags, st
+    def met(self, drags, L):          # a line between two old places: is its last piece linked on both sides?
+        return min(self.h.links(drags[-1][3])[:2]) != -1
     def plan(self, L, S, year, hint=None, tries=60):
         """the cheapest way found: (price, drags, station, how)"""
         ways = [(s, g, v, t, u) for u in (0, 1, 3) for t in (0, 1, 2, 3) for v in (26000, 60000, 100000) for g in ('dense', 'coarse', 'direct', 'gentle') for s in (0, 1, 2, 3, 4, 6, 8, 11, 14, 18) if s < 4 or g == 'direct' and t < 2]
         # plain and cheap first; tunnels go with a high price for each cell won
         ways = [c for c in ways if (c[4] > 0) == (c[2] > 26000)]
-        ways.sort(key=lambda c: min(c[0], 4) * 0.55 + max(0, c[0] - 4) * 0.1 + c[3] * 0.8 + {26000: 0, 60000: 0.9, 100000: 1.6}[c[2]] + (c[4] == 1) * 0.3 + {'dense': 0, 'coarse': 0.7, 'gentle': 0.8, 'direct': 1.4}[c[1]] - (1.0 if L.get('own') and c[1] == 'gentle' else 0))
+        ways.sort(key=lambda c: min(c[0], 4) * 0.55 + max(0, c[0] - 4) * 0.1 + c[3] * 0.8 + {26000: 0, 60000: 0.9, 100000: 1.6}[c[2]] + (c[4] == 1) * 0.3 + {'dense': 0, 'coarse': 0.7, 'gentle': 0.1, 'direct': 1.4}[c[1]] - (1.0 if L.get('own') and c[1] == 'gentle' else 0))
         if hint: ways.remove(hint); ways.insert(0, hint)
         best = None; why = {}; near = []; bad = {}; n = 0
         def one(how):
@@ -89,7 +106,7 @@ class Planner:
             except Fault as e: r = 'a piece was lost, ' + str(e)[:160]
             if not isinstance(r, str) and (not best or r[0] < best[0]):      # again without the previews, which can leave traces
                 last, short = self.last, self.short; self.load(year)
-                if not carry_out(self.h, (r[0], r[1], r[2], how), self.say) or r[2] and not self.h.station_on_track(self.kinds[self.stations[r[2][0]]['size']], *self.stations[r[2][0]]['at'], reach=7): r = f'does not repeat ({r[0]:.0f})'
+                old = r[0]; r = self.repeat(r, how, L) or f'does not repeat ({old:.0f})'
                 self.last, self.short = last, short
             if self.loud: self.say('     ', how, r if isinstance(r, str) else round(r[0]))
             if isinstance(r, str):
@@ -97,7 +114,7 @@ class Planner:
                 if self.last and len(bad.get(how, ())) < 14: near.append((self.short, how))
                 if self.last: bad.setdefault(how, []).append(self.last[-1])
             elif not best or r[0] < best[0]: best = (*r, how)
-        enough = lambda: best and (best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or n > 8 and best[0] < L['track'] * 1.35 + (200000 if best[2] else 0) or n > 16)
+        enough = lambda: best and (best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or n > 8 and best[0] < L['track'] * 1.2 + (200000 if best[2] else 0) or n > 20)
         for how in ways[:32]:
             one(how)
             if enough() or hint and how == hint and best: break

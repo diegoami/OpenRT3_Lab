@@ -226,6 +226,7 @@ def note(g):
     global shots, until
     shots += 1
     t = g.texts()
+    if t and any('fired from chairmanship' in x for w in t for x in w): say(f'{g.date()} LOST: the shareholders have thrown the chairman out'); ledger.close(); os._exit(3)
     if t and any('GOLD!' in x for w in t for x in w): until = min(until, g.date()[0] + 1)
     t and t[-1] != ['Exit'] and say(f'{g.date()} the game says:', ' / '.join(x.replace(chr(10), ' ')[:300] for x in (t[-1] if t else [])))
     if shots < int(opt.get('--dialogs', 60)) or t and any('GOLD' in x or 'linked' in x or 'onnected' in x for w in t for x in w):
