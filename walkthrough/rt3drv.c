@@ -242,7 +242,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID x) {
         g_listen = socket(AF_INET, SOCK_STREAM, 0); setsockopt(g_listen, SOL_SOCKET, SO_REUSEADDR, (char *)&one, 4);
         int b = bind(g_listen, (struct sockaddr *)&a, sizeof a), l = listen(g_listen, 1); u_long nb = 1; ioctlsocket(g_listen, FIONBIO, &nb);
         AddVectoredExceptionHandler(1, veh);
-        zero_heap();
+        if (!getenv("RT3DRV_KEEPHEAP")) zero_heap();
         g_frame_fn = (FrameFn)site(0x48439d, on_frame);
         g_event_fn = (EventFn)site(0x538fbe, on_event);
         logf_("rt3drv: port %d bind %d listen %d, frame %p event %p", port, b, l, g_frame_fn, g_event_fn);

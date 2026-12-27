@@ -329,8 +329,23 @@ class RT3(Game):
         drag that the tool's own preview shows to bring most for its price. (last piece, spent, how near it came)"""
         here, cash, f, wet = start, self.cash(), self.blocked(), self.water(); goal = self.center(end)[:2] if end else points[-1]
         dry = lambda p: not any((int(p[0]) + a, int(p[1]) + b) in wet for a in range(-2, 3) for b in range(-2, 3))
-        g = [self.center(here)]
-        for p in list(points[:-1]) + [goal]:
+        g = [self.center(here)]; pts = list(points[:-1]) + [goal]
+        n = [k for k in self.links(here)[:2] if k != -1]
+        if len(n) == 1:            # a free end points somewhere: out of it in a curve towards the line
+            c = g[0]; q = self.center(n[0]); h = math.atan2(c[1] - q[1], c[0] - q[0]); to = next((p for p in pts if math.dist(p, c) > 6), pts[-1])
+            turn = (math.atan2(to[1] - c[1], to[0] - c[0]) - h + math.pi) % (2 * math.pi) - math.pi
+            if abs(turn) > 0.6:
+                arcs = []
+                for side in (1, -1):
+                    for R in (2.6, 3.6, 5.0):
+                        x, y, a, out, hit = c[0], c[1], h, [], 0
+                        for k in range(60):
+                            x += 0.6 * math.cos(a); y += 0.6 * math.sin(a); a += side * 0.6 / R; hit += bool(f(x, y)); out.append((x, y))
+                            d = (math.atan2(to[1] - y, to[0] - x) - a + math.pi) % (2 * math.pi) - math.pi
+                            if abs(d) < 0.12: break
+                        arcs.append((hit * 6 + len(out) * 0.6 + math.dist((x, y), to), out))
+                out = min(arcs)[1]; g += out[1::2]; pts = [p for p in pts[:-1] if math.dist(p, c) > math.dist(out[-1], c)] + [goal]
+        for p in pts:
             if math.dist(p, g[-1]) < 0.3: continue
             w = self.way(f, g[-1], p) or self.way(f, g[-1], p, air=1) or [g[-1], p]; g += w[1:]
         arc = [0.0]
@@ -370,3 +385,19 @@ class RT3(Game):
             here, t = r[0], best[2]
             if log: log([round(x, 1) for x in best[1]], [round(x, 1) for x in self.center(here)], round(t, 1), 'of', round(arc[-1], 1), round(cash - self.cash()))
         return here, cash - self.cash(), math.dist(self.center(here), goal)
+    def texts(self):
+        """the words in the open windows, the top window first"""
+        out = []; m = self.u32(0x6d401c); w = self.u32(m + 4); k = 0
+        while w and k < 20:
+            c = self.u32(w + 0x74); line = []; n = 0
+            while c and n < 200:
+                kind = struct.unpack('<H', self.read(c + 6, 2))[0]
+                p = self.u32(c + 0xba) if kind == 2 else (self.u32(c + 0xce) or self.u32(c + 0xb2)) if kind == 1 else 0
+                if p > 0x10000:
+                    try: t = self.text(p, 1200)
+                    except Fault: t = ''
+                    if len(t) > 2: line.append(t)
+                c = self.u32(c + 0x8a); n += 1
+            if line: out.append(line)
+            w = self.u32(w + 0x54); k += 1
+        return out

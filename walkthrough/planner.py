@@ -11,14 +11,14 @@ class Planner:
     def load(self, year):
         h = self.h
         if h.u32(WORLD): h.menu()
-        h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start('plan.gms'); h._wet = None; h.advance(33, 1); h.speed(0)
+        h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start('plan.gms'); h._wet = None; h.speed(0); h.drawing(False); h.advance(33, 1)
         h.book(0xd, 2e7)
-    def starts(self, w, c, p, reach=12):
+    def starts(self, w, c, p, reach=12, most=8):
         P = w.pieces(); plain = {i for i, b in w.each(TRACKS, 0x226, 4).items() if b == bytes(4)}
         near = {i: q for i, q in P.items() if math.dist(q[:2], c) < reach and i in plain and all(k in plain for k in q[2] if k != -1)}
         ends = sorted((i for i, q in near.items() if min(q[2][:2]) == -1), key=lambda i: math.dist(near[i][:2], p))
         mid = sorted((i for i, q in near.items() if min(q[2][:2]) != -1 and q[2][2] == -1), key=lambda i: math.dist(near[i][:2], p))
-        return ends[:4] + mid[::3][:8]
+        return ends[:4] + mid[::3][:most]
     def attempt(self, L, S, start_no, guide, worth, strip_no, tunnels, avoid=()):
         """one way of laying the line in the second game: (price, drags, station or None), or a word why not"""
         w = self.h; w.TUNNELS = tunnels; pts, ends = L['points'], L['ends']
@@ -27,6 +27,8 @@ class Planner:
         node = lambda k: w.center(w.u32(w.get(STATIONS, S[k]) + 8)); place = lambda e: node(e[1]) if e[0] == 'station' else e[1]
         far = lambda ps: next((p for p in ps if math.dist(p, ps[0]) > 9), ps[-1])
         begin = self.starts(w, place(ends[0]), far(pts))
+        if start_no >= 4:         # from anywhere on the railway round there, the nearest to the other town first
+            begin = begin[:4] + [b for b in self.starts(w, place(ends[0]), pts[-1], 30, 24) if b not in begin[:4]]
         if start_no >= len(begin): return 'no such start'
         start = begin[start_no]; goal = None; town = None; tail = []
         body = [p for p in pts[1:-1] if math.dist(p, w.center(start)) > 3]
@@ -62,8 +64,10 @@ class Planner:
         return spent + before - w.cash() + 4000 * r[2], drags, (town, r)
     def plan(self, L, S, year, hint=None, tries=60):
         """the cheapest way found: (price, drags, station, how)"""
-        ways = [(s, g, v, t, u) for u in (0, 2) for t in (0, 1, 2, 3) for v in (26000, 60000) for g in ('dense', 'coarse', 'direct') for s in (0, 1, 2, 3)]
-        ways.sort(key=lambda c: c[0] + c[3] * 0.8 + (c[2] != 26000) * 1.3 + ('dense', 'coarse', 'direct').index(c[1]) * 0.7 + c[4] * 0.6)
+        ways = [(s, g, v, t, u) for u in (0, 1, 3) for t in (0, 1, 2, 3) for v in (26000, 60000, 100000) for g in ('dense', 'coarse', 'direct') for s in (0, 1, 2, 3, 4, 6, 8, 11, 14, 18) if s < 4 or g == 'direct' and t < 2]
+        # plain and cheap first; tunnels go with a high price for each cell won
+        ways = [c for c in ways if (c[4] > 0) == (c[2] > 26000)]
+        ways.sort(key=lambda c: min(c[0], 4) * 0.55 + max(0, c[0] - 4) * 0.1 + c[3] * 0.8 + {26000: 0, 60000: 0.9, 100000: 1.6}[c[2]] + (c[4] == 1) * 0.3 + ('dense', 'coarse', 'direct').index(c[1]) * 0.7)
         if hint: ways.remove(hint); ways.insert(0, hint)
         best = None; why = {}; near = []; bad = {}; n = 0
         def one(how):
@@ -77,11 +81,12 @@ class Planner:
                 self.last, self.short = last, short
             if self.loud: self.say('     ', how, r if isinstance(r, str) else round(r[0]))
             if isinstance(r, str):
-                why[r.split(' missed')[0].split(',')[0]] = r; near.append((self.short, how))
+                why[r.split(' missed')[0].split(',')[0]] = r
+                if self.last and len(bad.get(how, ())) < 14: near.append((self.short, how))
                 if self.last: bad.setdefault(how, []).append(self.last[-1])
             elif not best or r[0] < best[0]: best = (*r, how)
         enough = lambda: best and (best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or n > 8)
-        for how in ways[:13]:
+        for how in ways[:32]:
             one(how)
             if enough() or hint and how == hint and best: break
         # nothing came through: on with those that came nearest, past the places where they stuck

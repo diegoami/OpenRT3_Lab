@@ -44,6 +44,11 @@ for o in kept:
 buys = 0
 for i in items:
     if i['kind'] == 'buy-train': buys += 1; i['train'] = buys
+for k in [int(k) for k in opt.get('--skip', '').split(',') if k]:       # lines that the goal does not need
+    items = [i for i in items if not (i['kind'] == 'line' and i['line']['k'] == k)]
+for a in [a.split(':') for a in opt.get('--from', '').split(',') if a]:       # line 13:12 starts at station 12 and goes straight to its town
+    L = lines[int(a[0])]; t = next(e for e in L['ends'] if e[0] == 'station' and e[1] >= 0 and all(('station', e[1]) not in M['ends'] or M is L for M in lines[:L['k']])); f = ('station', int(a[1]))
+    L['ends'] = [f, t]; L['points'] = [stations[f[1]]['at'], stations[t[1]]['at']]
 sched = collections.defaultdict(list)
 for i in items:
     if i['kind'] == 'assign-schedule': sched[i['v']['train']].append(i)
@@ -107,7 +112,7 @@ def buy_works(i):
 
 def price(i):
     k = i['kind']
-    if k == 'line': return i['line']['cost'] * 1.2
+    if k == 'line': return 1
     if k == 'buy-industry': return min(meant[i['n']]['about']['price'], 10**7) * 0.8
     if k == 'buy-train': return i['cash'] - i['after'] + 5000
     if k == 'build-service': return i['cash'] - i['after'] + 5000
@@ -123,6 +128,24 @@ def do(i):
     if k == 'line':
         L = i['line']
         if not joins(L): return None
+        if g.count(TRACKS) == 0:
+            if g.cash() < L['cost'] * 1.1: return False
+            first_station(L)
+        # the right to enter the countries it goes through
+        lands = {g.region(*q) for q in L['points'] + [stations[e[1]]['at'] for e in L['ends'] if e[0] == 'station']}
+        lack = [t for t in lands if not g.has_access(t)]; fee = sum(g.access_price(t) for t in lack)
+        if lack:
+            if g.cash() < fee + L['track'] * 1.2: return False
+            for t in lack: say(f"{g.date()} access to {g.territories()[t]} for {g.access_price(t):.0f}"); g.buy_access(t, g.access_price(t))
+        need = L['need'] if 'need' in L else L['track'] * 0.7
+        if g.cash() < need: return False
+        if 'tried' in L and month() - L['tried'] < 12 and not L.get('plan'): return None
+        say(f"{g.date()} line {L['k']} cash {g.cash():.0f} recorded cost {L['cost']:.0f} recorded {1875 + L['tick'] // 360}"); L['tried'] = month()
+        if not plan_line(L): say('   no way found'); return None
+        if L['plan'][0] * 1.02 + 10000 > g.cash(): L['need'] = L['plan'][0] * 1.05 + 20000; say(f"   waits for {L['need']:.0f}"); return False
+        r = lay_line(L); L['done'] = r == 'ok'; say('  ', r, 'cash', round(g.cash()))
+        if g.cash() < 0: say('   OVERDRAWN: a player could not have laid this')
+        x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.picture(f"{out}/line-{L['k']:02d}.png"); return True if r == 'ok' else None
     if k == 'buy-train':
         if i['train'] in gone: return True
         s = sched[i['train']][0]
@@ -136,11 +159,6 @@ def do(i):
         if k == 'assign-schedule' and not all(x in S for x in stops_of(i)): return None
     if k == 'build-service' and (g.count(TRACKS) == 0 or net_piece(i['at'], 6) is None): return None
     if price(i) > g.cash(): return False if k != 'buy-train' else None
-    if k == 'line':
-        say(f"{g.date()} line {L['k']} cash {g.cash():.0f} recorded cost {L['cost']:.0f} recorded {1875 + L['tick'] // 360}"); r = lay_line(L); L['done'] = r == 'ok'; say('  ', r, 'cash', round(g.cash())); i['tries'] = i.get('tries', 0) + 1
-        if g.cash() < 0: say('   OVERDRAWN: a player could not have laid this')
-        x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.picture(f"{out}/line-{L['k']:02d}-{i['tries']}.png")
-        return None if r != 'ok' and i['tries'] < 6 else True
     if k == 'buy-industry':
         r = buy_works(i); i['tries'] = i.get('tries', 0) + 1; return r or (True if i['tries'] > 12 else None)
     if k == 'sell-industry':
@@ -153,6 +171,7 @@ def do(i):
         b = g.bonds()
         if not b: return True
         g.repay(max(range(len(b)), key=lambda q: b[q][2])); say(f'{g.date()} repaid'); return True
+    if k == 'buy-access' and g.has_access(v['territory']): return True
     if k == 'buy-access': p = g.access_price(v['territory']); say(f"{g.date()} access to {g.territories()[v['territory']]} for {p:.0f}"); g.buy_access(v['territory'], p); return True
     if k == 'buy-train':
         t = g.buy_train(engine(v['locomotive']), [S[x] for x in stops_of(sched[i['train']][0])], min(8, len(v['cars'])))
@@ -169,10 +188,12 @@ def do(i):
     if k == 'build-service':
         r = g.station_on_track(bt['ServiceTower' if v['serves'] == 'tower' else 'Maintenance'], *i['at'], reach=6); return True
     say('   what is', k); return True
-gone = set(); shots = 0
+def month(): y, m, d = g.date(); return y * 12 + m
+gone = set(); shots = 0; hauls = []
 def note(g):
     global shots
     shots += 1
+    t = g.texts(); t and t[-1] != ['Exit'] and say(f'{g.date()} the game says:', ' / '.join(x.replace(chr(10), ' ')[:300] for x in (t[-1] if t else [])))
     if shots < int(opt.get('--dialogs', 60)): g.shot(f'{out}/dialog-{shots:02d}.png', False)
 # a train is due as long after its two stations stand as it was in the recording
 first_seen = {}; born = {}
@@ -209,9 +230,15 @@ while g.date()[0] < until:
             elif r is False: rest.append(i); stuck = True
         todo = rest
         # a line whose date has come but that cannot join yet: the next one that can join is laid in its place
-        if any(i['kind'] == 'line' and i['tick'] <= tick for i in todo) and not stuck:
-            nxt = next((i for i in todo if i['kind'] == 'line' and joins(i['line'])), None)
-            if nxt and nxt['tick'] > tick: nxt['tick'] = tick; todo.remove(nxt); todo.insert(0, nxt); say(f"{g.date()} line {nxt['line']['k']} is brought forward")
+        # trains that carry only what the goal asks for, once both ends are joined:  --haul 4:8:Weapons:4
+        if '--haul' in opt:
+            f, t, what, n = opt['--haul'].split(':'); f, t = int(f), int(t)
+            if f in S and t in S and len(hauls) < int(n) and g.cash() > 150000 and g.same_net(node_of(f), node_of(t)):
+                cid = [c for c in g.ids(CARGO) if g.text(g.get(CARGO, c) + 4) == what]
+                hauls.append(g.buy_train(engine('Consolidation Loco'), [g.stop(S[f], 8, cid), g.stop(S[t], 8)])); say(f"{g.date()} a train for {what} only, station {f} to {t}: train {hauls[-1]}")
+        nxt = next((i for i in todo if i['kind'] == 'line' and joins(i['line'])), None)
+        if nxt and not stuck:
+            if nxt['tick'] > tick and (any(i['kind'] == 'line' and i['tick'] <= tick for i in todo) or g.cash() > 1.7 * nxt['line']['track'] + 500000): nxt['tick'] = tick; todo.remove(nxt); todo.insert(0, nxt); say(f"{g.date()} line {nxt['line']['k']} is brought forward")
         rc = [c for t, c in rec_cash if t <= tick][-1]
         ledger.write(f"{y}-{m:02d}\t{g.cash():.0f}\t{rc:.0f}\t{g.count(TRAINS)}\t{g.count(STATIONS)}\t{sum(L['done'] for L in lines)}\t{len(owned)}\t{sum(i['tick'] <= tick for i in todo)}\n"); ledger.flush()
         if m == 1: say(f'--- {y} cash {g.cash():.0f} (recorded {rc:.0f}) trains {g.count(TRAINS)} stations {len(S)} lines {sum(L["done"] for L in lines)} works {len(owned)} waiting {sum(i["tick"] <= tick for i in todo)} bonds {len(g.bonds())} | {time.time() - t0:.0f} s'); g.picture(f'{out}/year-{y}.png')
