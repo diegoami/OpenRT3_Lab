@@ -79,7 +79,7 @@ def plan_line(L):
 def lay_line(L):
     """what the plan says, in this game"""
     c = g.cash()
-    if not carry_out(g, L['plan']): return 'went otherwise than planned'
+    if not carry_out(g, L['plan'], say): return 'went otherwise than planned'
     st = L['plan'][2]
     if st:
         r = g.station_on_track(bt[SIZE[stations[st[0]]['size']]], *stations[st[0]]['at'], reach=7)

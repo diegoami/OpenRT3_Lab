@@ -97,12 +97,27 @@ static LONG CALLBACK veh(EXCEPTION_POINTERS *e) {
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 void docall(void);
+/* A routine that returns a float leaves it on the floating-point stack; unread ones would pile up and spoil later sums. */
+static void clean_fpu(void) { uint16_t v; __asm__ volatile("fnstcw %0" : "=m"(v)); __asm__ volatile("fninit\n fldcw %0" : : "m"(v)); }
 __asm__(
 ".globl _docall\n_docall:\n push %ebp\n push %ebx\n push %esi\n push %edi\n mov %esp, _g_sesp\n mov %ebp, _g_sebp\n"
 " mov _c_n, %ecx\n mov _c_st, %esi\n1: test %ecx, %ecx\n jz 2f\n dec %ecx\n push (%esi,%ecx,4)\n jmp 1b\n2:\n"
 " mov _c_ecx, %ecx\n mov _c_edx, %edx\n mov _c_esi, %esi\n mov _c_edi, %edi\n mov _c_ebx, %ebx\n mov _c_eax, %eax\n call *_c_fn\n"
 " mov _g_sesp, %esp\n mov %eax, _c_out\n cmpl $0, _c_isf\n je 3f\n fstpl _c_f\n3:\n"
 ".globl _landing\n_landing:\n pop %edi\n pop %esi\n pop %ebx\n pop %ebp\n ret\n");
+
+/* The program here and there reads memory it never wrote. So that the same call gives the same result, fresh heap
+ * blocks and the stack below a call start as zeros. */
+static __attribute__((noinline)) void clean_stack(void) { volatile char b[0x18000]; for (int i = 0; i < (int)sizeof b; i += 4) *(volatile int *)(b + i) = 0; }
+static uint8_t *g_malloc_body;
+static void *__cdecl zero_malloc(size_t n) { void *p = ((void *(__cdecl *)(size_t))(void *)g_malloc_body)(n); if (p) memset(p, 0, n); return p; }
+static void zero_heap(void) {
+    uint8_t *m = (uint8_t *)0x5a125d; uint8_t j[6] = { 0xe9, 0, 0, 0, 0, 0x90 }; int32_t d;
+    if (m[0] != 0xff || m[1] != 0x35) { logf_("heap left as it is"); return; }      /* push [abs], six bytes */
+    g_malloc_body = VirtualAlloc(0, 32, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    memcpy(g_malloc_body, m, 6); g_malloc_body[6] = 0xe9; d = (int32_t)((m + 6) - (g_malloc_body + 11)); memcpy(g_malloc_body + 7, &d, 4);
+    d = (int32_t)((uint8_t *)zero_malloc - (m + 5)); memcpy(j + 1, &d, 4); put((uint32_t)(uintptr_t)m, j, 6);
+}
 
 /* ---- the wire ---- */
 static void reply(const char *f, ...) {
@@ -155,7 +170,8 @@ static void command(char *l) {
         for (int i = first; i < n; i++) w[nw++] = H(i);
         const uint32_t *s = w;
         if (!e && t[2][0] == 'f') { if (nw) { c_ecx = *s++; nw--; } if (nw) { c_edx = *s++; nw--; } }
-        c_n = nw; c_st = s; g_incall = 1; docall();
+        { static uint16_t last; uint16_t v; __asm__ volatile("fnstcw %0" : "=m"(v)); if (v != last) { static int k; if (k++ < 60) logf_("call %x: fpu control %x -> %x", c_fn, last, v); last = v; } }
+        c_n = nw; c_st = s; clean_stack(); clean_fpu(); g_incall = 1; docall(); clean_fpu();
         int bad = g_incall == 2; g_incall = 0;
         if (bad) reply("! fault %x at %x addr %x", g_fault[0], g_fault[1], g_fault[2]);
         else if (c_isf) reply("%.17g", c_f); else reply("%x", c_out);
@@ -194,10 +210,14 @@ static void serve(void) {
     }
 }
 static void tick_done(void) { if (g_run_left > 0 && --g_run_left == 0) { g_run_left = -1; reply("ok %ld modal %d", g_frames, modal_now); } }
+static uint16_t g_cw_frame, g_cw_call; static int g_cw_changes;
+static uint16_t cw(void) { uint16_t v; __asm__ volatile("fnstcw %0" : "=m"(v)); return v; }
 static int __fastcall on_frame(void *ctx) {
+    { uint16_t v = cw(); if (v != g_cw_frame) { if (g_cw_changes++ < 40) logf_("frame %ld: fpu control %x -> %x", g_frames, g_cw_frame, v); g_cw_frame = v; } }
     if (!g_frames) clocks();
     modal_now = 0; serve();
     InterlockedExchangeAdd(&g_ms, g_step);
+    clean_stack();
     int r = g_frame_fn(ctx);
     g_frames++; tick_done();
     return r;
@@ -222,6 +242,7 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID x) {
         g_listen = socket(AF_INET, SOCK_STREAM, 0); setsockopt(g_listen, SOL_SOCKET, SO_REUSEADDR, (char *)&one, 4);
         int b = bind(g_listen, (struct sockaddr *)&a, sizeof a), l = listen(g_listen, 1); u_long nb = 1; ioctlsocket(g_listen, FIONBIO, &nb);
         AddVectoredExceptionHandler(1, veh);
+        zero_heap();
         g_frame_fn = (FrameFn)site(0x48439d, on_frame);
         g_event_fn = (EventFn)site(0x538fbe, on_event);
         logf_("rt3drv: port %d bind %d listen %d, frame %p event %p", port, b, l, g_frame_fn, g_event_fn);

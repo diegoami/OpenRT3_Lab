@@ -6,11 +6,11 @@ APP, WORLD, NEWGAME, CAMERA = 0x6cec74, 0x6cec78, 0x6cec7c, 0x62be68
 
 class RT3(Game):
     def seed(self, n):
-        self.cmd('ms 1000000')
+        self.cmd('ms 1000000'); self.write(self.u32(APP) + 0x2c7, b'\0')      # (the loading picture: never drawn twice, whatever was shown last)
         self.w32(0x62431c, n * 0x9E3779B1 + 0x13572468); self.w32(0x624324, n * 0x85EBCA6B + 0x2468ace0); self.std(0x5a299e, 0x1357 + n)
     def start(self, scenario, seed=1):
         """A new game of a map, or a save, as from the menu; both random generators set."""
-        ng = self.u32(NEWGAME); self.w32(ng + 1, 3); self.write(ng + 0x11, scenario.encode('latin-1').ljust(0x32, b'\0'))
+        ng = self.u32(NEWGAME); new = '.gmp' in scenario; self.w32(ng + 1, 3 if new else 5); self.write(ng + 0x97, bytes([new])); self.write(ng + 0x11, scenario.encode('latin-1').ljust(0x32, b'\0'))
         self.seed(seed); self.fast(0x482ec0, self.u32(APP), 0, 1, 0)
     def date(self):
         b = self.read(self.u32(WORLD) + 0xd, 6); return b[0] | b[1] << 8, b[2], b[4]
@@ -112,6 +112,7 @@ class RT3(Game):
         m[0xa:0xe] = a(x0); m[0xe:0x12] = a(y0); m[0x12:0x16] = struct.pack('<i', start); m[0x16:0x1a] = a(radius)
         m[0x1a:0x1e] = a(x1); m[0x1e:0x22] = a(y1); m[0x22:0x2e] = struct.pack('<3f', x1 * 92, 150.0, y1 * 92)
         app = self.u32(APP); m[0x46] = self.TUNNELS; m[0x47] = self.BRIDGES; m[0x48] = bridge; m[0x49] = self.u32(app + 0x144) & 255; m[0x4a] = 0
+        T = self.u32(TRACKS); self.write(T + 0x118, bytes(5)); self.write(T + 0x125, b'\xff' * 16); self.w32(T + 0x169, 0xbf800000)     # the tool let go of, or the last drag still counts
         ok = self.regs(0x46f0a0, eax=0, ecx=self.buf(bytes(m)))
         if not ok: return None
         cost = self.f32(0x6ce998)

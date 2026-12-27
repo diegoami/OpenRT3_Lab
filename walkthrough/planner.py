@@ -71,19 +71,19 @@ class Planner:
             except Fault: r = 'a piece was lost'
             if not isinstance(r, str) and (not best or r[0] < best[0]):      # again without the previews, which can leave traces
                 self.load(year)
-                if not carry_out(self.h, (r[0], r[1])) or r[2] and not self.h.station_on_track(self.kinds[self.stations[r[2][0]]['size']], *self.stations[r[2][0]]['at'], reach=7): r = f'does not repeat ({r[0]:.0f})'
+                if not carry_out(self.h, (r[0], r[1]), self.say) or r[2] and not self.h.station_on_track(self.kinds[self.stations[r[2][0]]['size']], *self.stations[r[2][0]]['at'], reach=7): r = f'does not repeat ({r[0]:.0f})'
             if self.loud: self.say('     ', how, r if isinstance(r, str) else round(r[0]))
             if isinstance(r, str): why[r.split(' missed')[0].split(',')[0]] = r; continue
             if not best or r[0] < best[0]: best = (*r, how)
             if best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or hint and how == hint or n > 8: break
         self.say(f'   plan after {n + 1} tries:', f'{best[0]:.0f} by {best[3]}' if best else why); return best
-def carry_out(g, plan):
+def carry_out(g, plan, say=lambda *x: None):
     """the same drags in the first game; True if they came out alike"""
     mine = {}          # a piece may get another number here than it had in the plan
     for s, x, y, piece, end in plan[1]:
         s = mine.get(s, s)
-        if not g.valid(s, TRACKS): return False
+        if not g.valid(s, TRACKS): say('      piece', s, 'is not there'); return False
         r = g.lay(s, x, y)
-        if not r or math.dist(g.center(r[0]), end) > 0.4: return False
+        if not r or math.dist(g.center(r[0]), end) > 0.4: say('      from', s, 'to', (round(x, 1), round(y, 1)), 'planned', end, 'came', r and g.center(r[0])); return False
         mine[piece] = r[0]
     return True
