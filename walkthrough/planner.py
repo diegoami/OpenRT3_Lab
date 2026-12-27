@@ -25,7 +25,7 @@ class Planner:
         return ends[:4] + mid[::3][:most]
     def attempt(self, L, S, start_no, guide, worth, strip_no, tunnels, avoid=()):
         """one way of laying the line in the second game: (price, drags, station or None), or a word why not"""
-        w = self.h; w.TUNNELS = tunnels; pts, ends = L['points'], L['ends']
+        w = self.h; self.goal = None; w.TUNNELS = tunnels; pts, ends = L['points'], L['ends']
         have = [e[0] == 'station' and e[1] in S or e[0] == 'at' and any(math.dist(q[:2], e[1]) < 9 for q in w.pieces().values()) for e in ends]
         if not have[0]: pts, ends, have = pts[::-1], ends[::-1], have[::-1]
         node = lambda k: w.center(w.u32(w.get(STATIONS, S[k]) + 8)); place = lambda e: node(e[1]) if e[0] == 'station' else e[1]
@@ -39,7 +39,7 @@ class Planner:
         if have[1]:
             joints = [i for i in self.starts(w, place(ends[1]), far(pts[::-1])) if i != start]
             if strip_no >= len(joints): return 'no such joint'
-            goal = joints[strip_no]; body = [p for p in body if math.dist(p, w.center(goal)) > 3]; tail = [w.center(goal)]
+            goal = joints[strip_no]; self.goal = w.center(goal)[:2]; self.apart = not w.same_net(start, goal); body = [p for p in body if math.dist(p, w.center(goal)) > 3]; tail = [w.center(goal)]
         else:
             town = ends[1][1] if ends[1][0] == 'station' else min((s for s in self.stations if s['k'] not in S), key=lambda s: math.dist(s['at'], ends[1][1]))['k']
             at = self.stations[town]['at']; body = [p for p in body if math.dist(p, at) > (8, 8, 5, 12)[strip_no % 4]]; f = w.blocked(); q = body[-1] if body else w.center(start)
@@ -92,7 +92,9 @@ class Planner:
         elif not h.same_net(drags[-1][3], drags[0][0]) or not self.met(drags, L): return None
         return before - h.cash() + extra, drags, st
     def met(self, drags, L):          # a line between two old places: is its last piece linked on both sides?
-        return min(self.h.links(drags[-1][3])[:2]) != -1
+        h = self.h; P = h.pieces(); near = [i for i, q in P.items() if math.dist(q[:2], self.goal) < 1.2]
+        if self.apart: return any(h.same_net(i, drags[0][0]) for i in near if math.dist(P[i][:2], self.goal) < 0.05)
+        return min(h.links(drags[-1][3])[:2]) != -1 or any(i in P[drags[-1][3]][2] for i in near)
     def plan(self, L, S, year, hint=None, tries=60):
         """the cheapest way found: (price, drags, station, how)"""
         ways = [(s, g, v, t, u) for u in (0, 1, 3) for t in (0, 1, 2, 3) for v in (26000, 60000, 100000) for g in ('dense', 'coarse', 'direct', 'gentle') for s in (0, 1, 2, 3, 4, 6, 8, 11, 14, 18) if s < 4 or g == 'direct' and t < 2]

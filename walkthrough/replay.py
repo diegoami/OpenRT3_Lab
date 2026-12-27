@@ -159,7 +159,7 @@ def act(i):
     left = ''; before = g.cash(); r = do(i)
     if r is True: book_order(i, 'left out' if left else 'given', left, before)
     return r
-month_cash = []
+month_cash = []; refused = [0]       # after a refused offer the game allows none for a year
 def stops_of(i): return [s - 1000000 for s in i['v']['stops']]
 def do(i):
     """True: done or dropped. False: not yet, and nothing after it that costs money. None: not yet, the rest may go on"""
@@ -168,10 +168,13 @@ def do(i):
     if k == 'answer-choice': left = 'the game asks this itself, the first answer is taken'; return True
     if k == 'offer-merger':
         name, towns, *_ = RIVALS[v['company']]; t = next((c for c in g.ids(COMPANIES) if g.text(g.get(COMPANIES, c) + 4) == name), None)
-        if t is None: left = 'that company is not here'; return True
+        if t is None:            # another rival opened in this start: whoever is there and is not named in the recording
+            t = next((c for c in g.ids(COMPANIES) if c != g.co and g.i32(g.get(COMPANIES, c) + 0x3f) and g.text(g.get(COMPANIES, c) + 4) not in [q[0] for q in RIVALS.values()]), None); towns = []
+        if t is None:
+            left = 'no other company is left'; return True if not any(c != g.co and g.i32(g.get(COMPANIES, c) + 0x3f) for c in g.ids(COMPANIES)) else None
         if not g.valid(t, COMPANIES): left = 'that company is gone'; return True
         n = g.i32(g.get(COMPANIES, t) + 0x47); val = g.value(t); split = n / 20000; bid = math.ceil(max(v['price'] / split, val + 1)) if 'more' not in i else math.ceil(val * i['more']); need = bid * n
-        if month() < i.get('again', 0): return None
+        if month() < max(i.get('again', 0), refused[0]): return None
         while g.cash() < need + 20000 <= g.cash() + 980000 and g.can_borrow():
             g.bond(); say(f'{g.date()} a bond for the offer, cash {g.cash():.0f} of {need}')
         if g.cash() < need + 20000: i['again'] = month() + 1; return False if need < g.cash() * 1.4 else None
@@ -181,7 +184,7 @@ def do(i):
                 k = next((k for k in g.ids(STATIONS) if g.text(g.get(STATIONS, k) + 0x46b) == town), None)
                 if k is not None: S[v['company'] * 1000000 + n] = k
             say('   it brings', [g.text(g.get(STATIONS, k) + 0x46b) for k in g.ids(STATIONS)]); return True
-        i['again'] = month() + 12; i['more'] = i.get('more', 1.0) + 0.3; return None
+        i['again'] = refused[0] = month() + 12; i['more'] = i.get('more', 1.0) + 0.3; return None
     if k == 'buy-shares':       # the chairman's own money
         n = v['shares']
         if g.can_buy_shares(n): g.buy_shares(n); say(f'{g.date()} the chairman buys {n} shares'); return True
@@ -313,6 +316,9 @@ while g.date()[0] < until:
             if r is None: rest.append(i)
             elif r is False: rest.append(i); stuck = True
         todo = rest
+        # ours: a rival that is still there is bid for, also when the recording has no order left for it
+        if RIVALS and tick > 45 * 30 and not any(i['kind'] == 'offer-merger' for i in todo) and any(c != g.co and g.i32(g.get(COMPANIES, c) + 0x3f) for c in g.ids(COMPANIES)):
+            todo.append(dict(n=-1, tick=tick, kind='offer-merger', v={'company': 2, 'price': 0}, cash=0, after=0, more=1.3)); say(f'{g.date()} a rival is still there: an offer of ours is added')
         # ours, not the bot's: after a bad year the chairman buys shares, for the shareholders may throw them out the year after
         if g.i32(g.company() + 0x34b) < -8 and g.held()[0] < 0.5 * g.held()[1] and g.can_buy_shares(1000): g.buy_shares(1000); say(f'{g.date()} guard: the chairman buys 1000 shares, now {g.held()}')
         # a line whose date has come but that cannot join yet: the next one that can join is laid in its place
