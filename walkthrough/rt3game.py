@@ -101,7 +101,8 @@ class RT3(Game):
     def pieces(self):
         """every track piece: number -> (middle x, middle y, its links)"""
         out = {}
-        for i, b in self.each(TRACKS, 0x14, 48, 0x206, 12).items():
+        for i, b in self.each(TRACKS, 0x14, 48, 0x206, 12, 0x22e, 1).items():
+            if b[60] != self.co: continue          # a rival's
             c = struct.unpack_from('<12f', b, 0); out[i] = ((c[0] + c[3] + c[6] + c[9]) / 368, (c[2] + c[5] + c[8] + c[11]) / 368, struct.unpack_from('<3i', b, 48))
         return out
     def center(self, i):
@@ -179,6 +180,28 @@ class RT3(Game):
         return out
     def buy_industry(self, id, price): self.fast(0x4269b0, self.company(), 0, id, float(price))
     def sell_industry(self, id, price): self.fast(0x426a10, self.company(), 0, id, float(price))
+    def own(self): return sum(b[0] == self.co for b in self.each(TRACKS, 0x22e, 1).values())
+    def value(self, i): return self.flt(0x424fd0, self.get(COMPANIES, i), 0, 0, 0)
+    def offer(self, target, price):
+        """asks the shareholders of another company: the game's own vote; True if it is ours afterwards"""
+        self.write(0x6d10cc, struct.pack('<H', price)); self.write(0x6d10d0, struct.pack('<i', target)); self.write(0x6d10d4, struct.pack('<i', self.co))
+        self.said = []; n0 = [0]; done = []
+        def line():
+            a = self.f.readline().strip()
+            if not a: raise OSError('the game is gone')
+            return a
+        self.s.sendall(b'call 4ebd10 f i\n')          # its result window opens inside the call: that is answered while the call runs
+        for _ in range(60):
+            for c in ('run 2 33', 'post 100 d 1', 'run 1 33', 'post 101 d c0000001', 'run 1 33'):
+                self.s.sendall((c + '\n').encode()); a = line()
+                if not a.startswith('ok'): done.append(a); a = line()
+            if done: break
+            if not self.said: self.said = self.texts() or [[]]
+        return not self.valid(target, COMPANIES) or self.i32(self.get(COMPANIES, target) + 0x3f) == 0
+    def chairman(self): return self.get(PLAYERS, self.me)
+    def can_buy_shares(self, n): return self.fast(0x476ff0, self.chairman(), 0, self.co, 0, n) & 255 != 0
+    def buy_shares(self, n): self.fast(0x477110, self.chairman(), 0, self.co, n, 0, 0)
+    def held(self): return self.i32(self.chairman() + 0x15d + self.co * 4), self.i32(self.company() + 0x47)
     def can_borrow(self): return self.fast(0x427590, self.company()) != 0
     def bond(self, amount=500000, years=30):
         rate = self.flt(0x425880, self.company()); self.fast(0x4c6760, struct.pack('<4if', self.me, self.co, amount, years, rate)); return rate
