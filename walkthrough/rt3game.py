@@ -57,10 +57,26 @@ class RT3(Game):
         for i in self.ids(BTYPES):
             if self.text(self.get(BTYPES, i) + 4) == name: return i
         raise KeyError(name)
-    def place(self, kind, x, y, angle=0.0, text=False):
+    def place(self, kind, x, y, angle=0.0, on_track=0):
         """a building of the company's; -1 if the game refuses it"""
-        m = self.buf(struct.pack('<3f4i', x, y, angle, self.co, kind, 0, 0))
-        r = self.regs(0x46ef40, 0, esi=m); return r - (1 << 32) if r >> 31 else r
+        m = self.buf(struct.pack('<3f4i', x, y, angle, self.co, kind, on_track, 0))
+        r = self.regs(0x46ef40, 0, esi=m); return r if r < 1 << 31 and self.valid(r) else -1
+    def station_on_track(self, kind, x, y, reach=4.0):
+        """a station beside track that lies there, as near to a place as the game takes it; (building, piece, distance) or None"""
+        out = self.alloc(64) if not getattr(self, '_out', 0) else self._out; self._out = out; types = self.u32(BTYPES)
+        near = sorted((math.dist(self.center(i), (x, y)), i) for i in self.ids(TRACKS))
+        for d, i in near:
+            if d > reach: break
+            cx, cy = self.center(i); a, b = self.links(i)[:2]
+            if -1 in (a, b): continue
+            for t in range(16):
+                ang = t * math.pi / 8
+                self.write(out, bytes(16)); self.fast(0x417840, types, 0, kind, out, out + 4, float(ang)); ox, oy = struct.unpack('<ff', self.read(out, 8))
+                if not self.fast(0x417b40, types, 0, 0xffffffff, kind, float(cx + ox), float(cy - oy), float(ang), out, out + 4, out + 8, 1, out + 12): continue
+                sx, sy, sa, node = struct.unpack('<fffi', self.read(out, 16)); n = self.place(kind, sx, sy, sa, 1)
+                if n != -1: return n, node, round(d, 2)
+        return None
+    def station_id(self, building): return self.i32(self.get(BUILDINGS, building) + 0x2a8)
     def can_place(self, kind, x, y, angle=0.0, on_track=0, track=-1, snap=0):
         t = self.buf(b'\0' * 600); ok = self.fast(0x4197e0, self.u32(BTYPES), 0, kind, float(x), float(y), float(angle), self.co, 0, t, 0, on_track, track, snap)
         return (ok != 0, self.text(t, 300))
@@ -78,3 +94,55 @@ class RT3(Game):
         if zoom: self.fast(0x43cc30, self.u32(CAMERA), 0, zoom)
     def track_ends(self, i):
         c = struct.unpack('<12f', self.read(self.get(TRACKS, i) + 0x14, 48)); return [(round(c[k] / 92, 3), round(c[k + 1] / 92, 3), round(c[k + 2] / 92, 3)) for k in (0, 3, 6, 9)]
+    def center(self, i):
+        e = self.track_ends(i); return sum(p[0] for p in e) / 4, sum(p[2] for p in e) / 4
+    def lay(self, start, x1, y1, kind=1, radius=1.0, bridge=0):
+        """track from the piece `start` to a point, as one drag of the tool does; the last piece and its price, or None"""
+        x0, y0 = self.center(start); a = lambda v: struct.pack('<f', v)
+        m = bytearray(0x4c); m[0:4] = struct.pack('<i', self.me); m[4] = self.co; m[5] = kind; m[6:10] = struct.pack('<i', 1)
+        m[0xa:0xe] = a(x0); m[0xe:0x12] = a(y0); m[0x12:0x16] = struct.pack('<i', start); m[0x16:0x1a] = a(radius)
+        m[0x1a:0x1e] = a(x1); m[0x1e:0x22] = a(y1); m[0x22:0x2e] = struct.pack('<3f', x1 * 92, 150.0, y1 * 92)
+        app = self.u32(APP); m[0x46] = self.u32(app + 0x140) & 255; m[0x47] = self.u32(app + 0x13c) & 255; m[0x48] = bridge; m[0x49] = 0; m[0x4a] = 0
+        ok = self.regs(0x46f0a0, eax=0, ecx=self.buf(bytes(m)))
+        if not ok: return None
+        cost = self.f32(0x6ce998)
+        return self.i32(self.u32(TRACKS) + 0x125), cost
+    def links(self, i): return struct.unpack('<3i', self.read(self.get(TRACKS, i) + 0x206, 12))
+    def free_ends(self): return [i for i in self.ids(TRACKS) if min(self.links(i)[:2]) == -1]
+    def lay_path(self, points, start, end=None, step=5.0, log=None):
+        """track along a line of points (cells) from the piece `start` to the piece `end`; (reached, spent)"""
+        goal = self.center(end) if end else points[-1]; todo = []; run = 0.0; last = points[0]
+        for p in points[1:-1]:
+            # long straight stretches are cut too
+            d = math.dist(last, p); n = max(1, int(d / step))
+            for k in range(1, n + 1):
+                q = (last[0] + (p[0] - last[0]) * k / n, last[1] + (p[1] - last[1]) * k / n); run += d / n
+                if run >= step * 0.8: todo.append(q); run = 0.0
+            last = p
+        while todo and math.dist(todo[-1], goal) < step * 0.6: todo.pop()
+        here, spent, cash = start, 0.0, self.cash()
+        for i, q in enumerate(todo + [goal]):
+            r = self.lay(here, *q)
+            if not r and i < len(todo): continue          # this point cannot be reached: the next one
+            if not r: break
+            here = r[0]
+            if log: log(i, [round(v, 1) for v in q], [round(v, 1) for v in self.center(here)], round(r[1]), self.links(here))
+        return here, cash - self.cash()
+    def valid(self, id, coll=BUILDINGS): return id != -1 and self.fast(0x517d40, self.u32(coll), 0, id) != 0
+    ENGINES = 0x6ada84
+    def engines(self):
+        """id -> name of every engine type"""
+        out = {}
+        for i in self.ids(self.ENGINES):
+            o = self.get(self.ENGINES, i); c = self.u32(o + 0x72); out[i] = self.text(self.get(0x62ba88, c) + 0x45) if c else '?'
+        return out
+    def stop(self, station, cars=8, cargo=None, least=0):
+        b = bytearray(0x33); b[0x22] = least; b[0x23] = cars; b[0x24:0x28] = struct.pack('<I', 900); b[0x29:0x2b] = struct.pack('<H', station); b[0x2f:0x33] = struct.pack('<I', 0x3e395810)
+        if cargo: b[0x28] |= 0x40; b[0] = len(cargo); b[1:1 + 4 * len(cargo)] = struct.pack(f'<{len(cargo)}i', *cargo)
+        return bytes(b)
+    def buy_train(self, engine, stations, cars=8):
+        """a train between stations (their numbers); its number"""
+        orders = self.buf(bytes(0x28)); self.fast(0x4b2ba0, orders)
+        for n, s in enumerate(stations): self.fast(0x4b3160, orders, 0, n, self.stop(s, cars) if isinstance(s, int) else s)
+        return self.fast(0x4b2140, engine, orders, 1, self.co)
+    def speed(self, n): self.fast(0x434680, self.u32(WORLD), 0, n, 0, 0)

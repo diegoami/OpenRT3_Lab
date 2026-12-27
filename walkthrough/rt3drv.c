@@ -48,8 +48,11 @@ static void logf_(const char *f, ...) {
 }
 
 /* ---- the game's clocks and mouse, given by us ---- */
-static DWORD WINAPI f_tick(void) { return (DWORD)g_ms; }
-static BOOL WINAPI f_qpc(LARGE_INTEGER *c) { c->QuadPart = (LONGLONG)g_ms * 1000; return TRUE; }
+/* A loop inside one frame that waits for the clock must see it move: 1 ms every 2000 looks. */
+static int g_looks;
+static void looked(void) { if (++g_looks >= 2000) { g_looks = 0; g_ms++; } }
+static DWORD WINAPI f_tick(void) { looked(); return (DWORD)g_ms; }
+static BOOL WINAPI f_qpc(LARGE_INTEGER *c) { looked(); c->QuadPart = (LONGLONG)g_ms * 1000; return TRUE; }
 static BOOL WINAPI f_qpf(LARGE_INTEGER *c) { c->QuadPart = 1000000; return TRUE; }
 static HWND g_win;
 static BOOL CALLBACK enumw(HWND w, LPARAM l) {
@@ -145,7 +148,7 @@ static void command(char *l) {
         else if (c_isf) reply("%.17g", c_f); else reply("%x", c_out);
     } else if (!strcmp(t[0], "run")) { g_run_left = atol(t[1]); if (n > 2) g_step = atoi(t[2]); if (g_run_left <= 0) { g_run_left = -1; reply("ok %ld", g_frames); } }
     else if (!strcmp(t[0], "free")) { g_free = atoi(t[1]); reply("ok"); }
-    else if (!strcmp(t[0], "ms")) { g_ms = atol(t[1]); reply("ok"); }
+    else if (!strcmp(t[0], "ms")) { g_looks = 0; g_ms = atol(t[1]); reply("ok"); }
     else if (!strcmp(t[0], "mouse")) { g_mx = atoi(t[1]); g_my = atoi(t[2]); reply("ok"); }
     else if (!strcmp(t[0], "post")) { PostMessageA(win(), H(1), H(2), H(3)); reply("ok"); }
     else if (!strcmp(t[0], "info")) { RECT r = {0}; if (win()) GetClientRect(win(), &r); reply("frames %ld modal %ld inmodal %d win %p %ldx%ld faults %d ms %ld", g_frames, g_modal, modal_now, win(), r.right, r.bottom, g_faults, g_ms); }
