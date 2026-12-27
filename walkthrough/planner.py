@@ -1,0 +1,89 @@
+"""Plans a line in a second copy of the game and gives only the drags that worked there.
+
+The first game is saved, the second one loads the save, and there the line is laid in several ways. The cheapest
+way that reached its town (or its joint) comes back as a list of drags with the price they cost."""
+import math
+from rt3game import *
+
+class Planner:
+    loud = False
+    def __init__(self, twin, stations, kinds, say=lambda *x: None): self.h, self.stations, self.kinds, self.say = twin, stations, kinds, say
+    def load(self, year):
+        h = self.h
+        if h.u32(WORLD): h.menu()
+        h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start('plan.gms'); h._wet = None; h.advance(33, 1); h.speed(0)
+        h.book(0xd, 2e7)
+    def starts(self, w, c, p, reach=12):
+        P = w.pieces(); plain = {i for i, b in w.each(TRACKS, 0x226, 4).items() if b == bytes(4)}
+        near = {i: q for i, q in P.items() if math.dist(q[:2], c) < reach and i in plain and all(k in plain for k in q[2] if k != -1)}
+        ends = sorted((i for i, q in near.items() if min(q[2][:2]) == -1), key=lambda i: math.dist(near[i][:2], p))
+        mid = sorted((i for i, q in near.items() if min(q[2][:2]) != -1 and q[2][2] == -1), key=lambda i: math.dist(near[i][:2], p))
+        return ends[:4] + mid[::3][:8]
+    def attempt(self, L, S, start_no, guide, worth, strip_no):
+        """one way of laying the line in the second game: (price, drags, station or None), or a word why not"""
+        w = self.h; pts, ends = L['points'], L['ends']
+        have = [e[0] == 'station' and e[1] in S or e[0] == 'at' and any(math.dist(q[:2], e[1]) < 9 for q in w.pieces().values()) for e in ends]
+        if not have[0]: pts, ends, have = pts[::-1], ends[::-1], have[::-1]
+        node = lambda k: w.center(w.u32(w.get(STATIONS, S[k]) + 8)); place = lambda e: node(e[1]) if e[0] == 'station' else e[1]
+        far = lambda ps: next((p for p in ps if math.dist(p, ps[0]) > 9), ps[-1])
+        begin = self.starts(w, place(ends[0]), far(pts))
+        if start_no >= len(begin): return 'no such start'
+        start = begin[start_no]; goal = None; town = None; tail = []
+        body = [p for p in pts[1:-1] if math.dist(p, w.center(start)) > 3]
+        if have[1]:
+            joints = [i for i in self.starts(w, place(ends[1]), far(pts[::-1])) if i != start]
+            if strip_no >= len(joints): return 'no such joint'
+            goal = joints[strip_no]; body = [p for p in body if math.dist(p, w.center(goal)) > 3]; tail = [w.center(goal)]
+        else:
+            town = ends[1][1] if ends[1][0] == 'station' else min((s for s in self.stations if s['k'] not in S), key=lambda s: math.dist(s['at'], ends[1][1]))['k']
+            at = self.stations[town]['at']; body = [p for p in body if math.dist(p, at) > (8, 8, 5, 12)[strip_no % 4]]; f = w.blocked(); q = body[-1] if body else w.center(start)
+            r = w.corridor(at, q, half=2.3 if strip_no < 2 else 1.7, reach=4.5 if strip_no < 3 else 7)
+            if not r: return 'no strip'
+            tail = [r[0], r[1]]
+        if guide == 'coarse':
+            c = [w.center(start)]
+            for p in body:
+                n = int(math.dist(c[-1], p) / 8.0)
+                if n: a = c[-1]; c += [(a[0] + (p[0] - a[0]) * k / n, a[1] + (p[1] - a[1]) * k / n) for k in range(1, n + 1)]
+            body = c[1:]
+        elif guide == 'direct': body = []
+        drags = []; lay = w.lay
+        def noted(s, x, y, **kw):
+            r = lay(s, x, y, **kw)
+            if r and math.dist(w.center(r[0]), w.center(s)) > 0.2 or r and r[0] != s: drags.append((s, x, y, r[0], w.center(r[0])))
+            return r
+        w.lay = noted
+        try: here, spent, off = w.lay_along(body + tail, start, goal, None, worth)
+        finally: del w.lay
+        if goal: return (spent, drags, None) if here != start and w.same_net(here, goal) and off < 2.5 else f'joint missed by {off:.1f}'
+        kind = self.kinds[self.stations[town]['size']]; before = w.cash(); r = w.station_on_track(kind, *at, reach=6)
+        if not r: return f'no station, {off:.1f} short'
+        return spent + before - w.cash() + 4000 * r[2], drags, (town, r)
+    def plan(self, L, S, year, hint=None, tries=26):
+        """the cheapest way found: (price, drags, station, how)"""
+        ways = [(s, g, v, t) for t in (0, 1, 2, 3) for v in (26000, 60000) for g in ('dense', 'coarse', 'direct') for s in (0, 1, 2, 3)]
+        ways.sort(key=lambda c: c[0] + c[3] * 0.8 + (c[2] != 26000) * 1.3 + ('dense', 'coarse', 'direct').index(c[1]) * 0.7)
+        if hint: ways.remove(hint); ways.insert(0, hint)
+        best = None; why = {}
+        for n, how in enumerate(ways[:tries]):
+            self.load(year)
+            try: r = self.attempt(L, S, *how)
+            except Fault: r = 'a piece was lost'
+            if not isinstance(r, str) and (not best or r[0] < best[0]):      # again without the previews, which can leave traces
+                self.load(year)
+                if not carry_out(self.h, (r[0], r[1])) or r[2] and not self.h.station_on_track(self.kinds[self.stations[r[2][0]]['size']], *self.stations[r[2][0]]['at'], reach=7): r = f'does not repeat ({r[0]:.0f})'
+            if self.loud: self.say('     ', how, r if isinstance(r, str) else round(r[0]))
+            if isinstance(r, str): why[r.split(' missed')[0].split(',')[0]] = r; continue
+            if not best or r[0] < best[0]: best = (*r, how)
+            if best[0] < L['track'] * 1.1 + (200000 if best[2] else 0) or hint and how == hint or n > 8: break
+        self.say(f'   plan after {n + 1} tries:', f'{best[0]:.0f} by {best[3]}' if best else why); return best
+def carry_out(g, plan):
+    """the same drags in the first game; True if they came out alike"""
+    mine = {}          # a piece may get another number here than it had in the plan
+    for s, x, y, piece, end in plan[1]:
+        s = mine.get(s, s)
+        if not g.valid(s, TRACKS): return False
+        r = g.lay(s, x, y)
+        if not r or math.dist(g.center(r[0]), end) > 0.4: return False
+        mine[piece] = r[0]
+    return True

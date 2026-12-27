@@ -56,5 +56,7 @@ class Game:
     def click(self, x, y, up=3):
         p = (y << 16) | x; self.mouse(x, y); self.run(2); self.cmd(f'post 201 1 {p:x}'); self.run(up); self.cmd(f'post 202 0 {p:x}'); self.run(3)
     def key(self, vk): self.cmd(f'post 100 {vk:x} 1'); self.run(1); self.cmd(f'post 101 {vk:x} c0000001'); self.run(1)
-    def shot(self, path):
-        subprocess.run(f'DISPLAY=:{self.display} import -window root {path}', shell=True, check=True)
+    def shot(self, path, now=True):
+        """the screen as a picture; with now=False a raw one (<path>.xwd), made in a tenth of the time, to be turned into PNG later"""
+        if now: subprocess.run(['import', '-display', f':{self.display}', '-window', 'root', path], check=True)
+        else: subprocess.run(['xwd', '-silent', '-root', '-display', f':{self.display}', '-out', path + '.xwd'], check=True)

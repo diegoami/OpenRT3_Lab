@@ -11,6 +11,7 @@
  *   call <addr> <f|s> <i|f|v> <hex word>...   a call: f takes the first two words in ECX and
  *                               EDX, s all of them on the stack; answers EAX or ST0
  *   calle <addr> <eax> <ecx> <edx> <esi> <edi> <ebx> <hex word>...   a call with registers
+ *   each <list> <off> <len>...  number and bytes of every object of a list (its pointer's place)
  *   run <n> [ms]                n frames (ms of game clock each); the answer comes after them
  *   free <0|1>                  1: the game runs by itself between commands
  *   ms <n>                      sets the game's clock
@@ -127,6 +128,18 @@ static void command(char *l) {
         static const char d[] = "0123456789abcdef";
         for (uint32_t i = 0; i < len; i++) { uint8_t b = ((uint8_t *)a)[i]; hex[2 * i] = d[b >> 4]; hex[2 * i + 1] = d[b & 15]; }
         hex[2 * len] = 0; reply("%s", hex);
+    } else if (!strcmp(t[0], "each") && n > 3) {
+        /* every object of a list: its number and some of its bytes */
+        void *c = *(void **)H(1); static char o[1000000]; int k = 0; static const char d[] = "0123456789abcdef";
+        int cnt = c ? ((int (__fastcall *)(void *))0x517cf0)(c) : 0;
+        for (int i = 0; i < cnt && k < 980000; i++) {
+            uint32_t id = ((uint32_t (__fastcall *)(void *, int, uint32_t, int))0x518380)(c, 0, i, 0);
+            uint8_t *b = ((uint8_t *(__fastcall *)(void *, int, uint32_t))0x518140)(c, 0, id);
+            k += sprintf(o + k, "%x:", id);
+            for (int j = 2; j + 1 < n; j += 2) for (uint32_t a = H(j), e = a + H(j + 1); a < e; a++) { o[k++] = d[b[a] >> 4]; o[k++] = d[b[a] & 15]; }
+            o[k++] = ' ';
+        }
+        o[k] = 0; reply("%s", o);
     } else if (!strcmp(t[0], "w") && n > 2) {
         static uint8_t b[100000]; int k = 0;
         for (char *q = t[2]; q[0] && q[1]; q += 2) { char z[3] = { q[0], q[1], 0 }; b[k++] = (uint8_t)strtoul(z, 0, 16); }

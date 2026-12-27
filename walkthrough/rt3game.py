@@ -64,11 +64,11 @@ class RT3(Game):
     def station_on_track(self, kind, x, y, reach=4.0):
         """a station beside track that lies there, as near to a place as the game takes it; (building, piece, distance) or None"""
         out = self.alloc(64) if not getattr(self, '_out', 0) else self._out; self._out = out; types = self.u32(BTYPES)
-        near = sorted((math.dist(self.center(i), (x, y)), i) for i in self.ids(TRACKS))
+        all = self.pieces(); near = sorted((math.dist(p[:2], (x, y)), i) for i, p in all.items())
         for d, i in near:
             if d > reach: break
-            cx, cy = self.center(i); a, b = self.links(i)[:2]
-            if -1 in (a, b): continue
+            cx, cy, k = all[i]
+            if -1 in k[:2]: continue
             for t in range(16):
                 ang = t * math.pi / 8
                 self.write(out, bytes(16)); self.fast(0x417840, types, 0, kind, out, out + 4, float(ang)); ox, oy = struct.unpack('<ff', self.read(out, 8))
@@ -92,24 +92,32 @@ class RT3(Game):
     def look(self, x, y, zoom=0):
         self.fast(0x43d0c0, self.u32(CAMERA), 0, float(x), float(y))
         if zoom: self.fast(0x43cc30, self.u32(CAMERA), 0, zoom)
-    def track_ends(self, i):
-        c = struct.unpack('<12f', self.read(self.get(TRACKS, i) + 0x14, 48)); return [(round(c[k] / 92, 3), round(c[k + 1] / 92, 3), round(c[k + 2] / 92, 3)) for k in (0, 3, 6, 9)]
+    def each(self, coll, *ranges):
+        """number -> bytes of every object of a list, in one go"""
+        r = self.cmd(f'each {coll:x} ' + ' '.join(f'{v:x}' for v in ranges)); return {int(p[0], 16): bytes.fromhex(p[1]) for p in (q.split(':') for q in r.split())}
+    def pieces(self):
+        """every track piece: number -> (middle x, middle y, its links)"""
+        out = {}
+        for i, b in self.each(TRACKS, 0x14, 48, 0x206, 12).items():
+            c = struct.unpack_from('<12f', b, 0); out[i] = ((c[0] + c[3] + c[6] + c[9]) / 368, (c[2] + c[5] + c[8] + c[11]) / 368, struct.unpack_from('<3i', b, 48))
+        return out
     def center(self, i):
-        e = self.track_ends(i); return sum(p[0] for p in e) / 4, sum(p[2] for p in e) / 4
+        c = struct.unpack('<12f', self.read(self.get(TRACKS, i) + 0x14, 48)); return (c[0] + c[3] + c[6] + c[9]) / 368, (c[2] + c[5] + c[8] + c[11]) / 368
     WOOD, STONE, STEEL = 3, 1, 0
+    TUNNELS, BRIDGES = 3, 3     # how readily the tool takes one: 0 never, 1 rare, 2 average, 3 common
     def lay(self, start, x1, y1, kind=1, radius=1.0, bridge=WOOD):
         """track from the piece `start` to a point, as one drag of the tool does; the last piece and its price, or None"""
         x0, y0 = self.center(start); a = lambda v: struct.pack('<f', v)
         m = bytearray(0x4c); m[0:4] = struct.pack('<i', self.me); m[4] = self.co; m[5] = kind; m[6:10] = struct.pack('<i', 1)
         m[0xa:0xe] = a(x0); m[0xe:0x12] = a(y0); m[0x12:0x16] = struct.pack('<i', start); m[0x16:0x1a] = a(radius)
         m[0x1a:0x1e] = a(x1); m[0x1e:0x22] = a(y1); m[0x22:0x2e] = struct.pack('<3f', x1 * 92, 150.0, y1 * 92)
-        app = self.u32(APP); m[0x46] = self.u32(app + 0x140) & 255; m[0x47] = self.u32(app + 0x13c) & 255; m[0x48] = bridge; m[0x49] = 0; m[0x4a] = 0
+        app = self.u32(APP); m[0x46] = self.TUNNELS; m[0x47] = self.BRIDGES; m[0x48] = bridge; m[0x49] = self.u32(app + 0x144) & 255; m[0x4a] = 0
         ok = self.regs(0x46f0a0, eax=0, ecx=self.buf(bytes(m)))
         if not ok: return None
         cost = self.f32(0x6ce998)
         return self.i32(self.u32(TRACKS) + 0x125), cost
     def links(self, i): return struct.unpack('<3i', self.read(self.get(TRACKS, i) + 0x206, 12))
-    def free_ends(self): return [i for i in self.ids(TRACKS) if min(self.links(i)[:2]) == -1]
+    def free_ends(self): return [i for i, p in self.pieces().items() if min(p[2][:2]) == -1]
     def lay_path(self, points, start, end=None, step=5.0, log=None, hard=()):
         """track along a line of points (cells) from the piece `start` to the piece `end`; (reached, spent)"""
         goal = self.center(end) if end else hard[0] if hard else points[-1]; todo = []; run = 0.0; last = points[0]
@@ -157,14 +165,13 @@ class RT3(Game):
     def access_price(self, t): return self.flt(0x4879f0, self.get(self.TERRITORIES, t), 0, self.co)
     def buy_access(self, t, price): self.fast(0x4c6a00, struct.pack('<4i', self.me, self.co, t, int(price)))
     def industries(self):
-        """every industry: its kind, cell, owner, what it earned last year, and its price"""
+        """every industry that nobody owns and that earned something last year: kind, cell, earnings, price"""
         out = []; tn = getattr(self, '_bt', None)
         if tn is None: tn = self._bt = {i: self.text(self.get(BTYPES, i) + 4) for i in self.ids(BTYPES)}
-        for i in self.ids(BUILDINGS):
-            o = self.get(BUILDINGS, i); r = self.read(o, 0x3d4); k = tn.get(struct.unpack_from('<I', r, 0x3cc)[0], '?')
-            if not any(w in k for w in self.INDUSTRY) or 'z' == k[0]: continue
-            f = lambda a: struct.unpack_from('<f', r, a)[0]
-            x, y = self.cell(o); out.append(dict(id=i, kind=k, x=x, y=y, owner=struct.unpack_from('<i', r, 0x276)[0], last=f(0x314) - f(0x33c) - f(0x364), price=self.flt(0x40d540, o, 0, self.co)))
+        for i, r in self.each(BUILDINGS, 0x276, 4, 0x314, 4, 0x33c, 4, 0x364, 4, 0x3cc, 4).items():
+            own, a, b, c, t = struct.unpack('<ifffI', r); k = tn.get(t, '?')
+            if own == 0 and a - b - c > 0 and any(w in k for w in self.INDUSTRY):
+                o = self.get(BUILDINGS, i); x, y = self.cell(o); out.append(dict(id=i, kind=k, x=x, y=y, owner=0, last=a - b - c, price=self.flt(0x40d540, o, 0, self.co)))
         return out
     def buy_industry(self, id, price): self.fast(0x4269b0, self.company(), 0, id, float(price))
     def sell_industry(self, id, price): self.fast(0x426a10, self.company(), 0, id, float(price))
@@ -252,12 +259,12 @@ class RT3(Game):
             while j > i + 1 and not sight(path[i], path[j]): j -= 1
             out.append(path[j]); i = j
         return [p] + [(a / 4, b / 4) for a, b in out[1:-1]] + [q]
-    def lay_along(self, points, start, end=None, log=None):
+    def lay_along_old(self, points, start, end=None, log=None):
         """track from the piece `start` by way of the points (cells), round whatever stands there; ends at the piece `end` if given.
         (last piece, spent, how near it came to the last point)"""
         here, cash = start, self.cash(); goal = self.center(end) if end else points[-1]; f = self.blocked(); wet = self.water()
         dry = lambda p: not any((int(p[0]) + a, int(p[1]) + b) in wet for a in range(-2, 3) for b in range(-2, 3))
-        via = [p for p in points[:-1] if dry(p) or math.dist(p, goal) < 6] + [goal]      # no drag ends beside water: a bridge's ramp cannot be built on
+        via = [p for p in points[:-1] if dry(p) or math.dist(p, goal) < 9] + [goal]      # no drag ends beside water: a bridge's ramp cannot be built on
         def heading():
             c = self.center(here); n = [k for k in self.links(here)[:2] if k != -1]
             if len(n) != 1: return None
@@ -269,13 +276,13 @@ class RT3(Game):
                 if left < (0.15 if last else 1.5): break
                 w = self.way(f, c, v) or self.way(f, c, v, air=1) or [c, v]; q = w[1]; d = math.dist(c, q); moved = False
                 at = [(c[0] + (q[0] - c[0]) * t / d, c[1] + (q[1] - c[1]) * t / d) for t in (d, 14, 11.5, 9.5, 8, 6.5, 5, 3.5, 2.4, 1.3) if t <= d and t <= 16]
-                for x in [x for x in at if dry(x)] + [x for x in at if not dry(x)]:
+                for x in [x for x in at if dry(x)] + [x for x in at if not dry(x) and math.dist(x, goal) < 9]:
                     r = self.lay(here, *x)
                     if r and math.dist(self.center(r[0]), c) > 0.2: here = r[0]; moved = True; break
                 if end and self.same_net(here, end) and here != start: 
                     if math.dist(self.center(here), goal) < 2: return here, cash - self.cash(), 0.0
                 if not moved:
-                    h = heading(); r = h and self.lay(here, c[0] + h[0] * 1.0, c[1] + h[1] * 1.0)
+                    h = heading(); r = h and here != start and dry((c[0] + h[0], c[1] + h[1])) and self.lay(here, c[0] + h[0] * 1.0, c[1] + h[1] * 1.0)
                     if not r or math.dist(self.center(r[0]), c) < 0.2: break
                     here = r[0]
                 tries += 1
@@ -290,3 +297,71 @@ class RT3(Game):
             here = {(x, y) for y in range(h) for x in range(w) if b[(st * y + x) * 3] & 7}
             self._wet = {(x + i, y + j) for x, y in here for i in (-1, 0, 1) for j in (-1, 0, 1)}
         return self._wet
+    _redraw = None
+    def drawing(self, on):
+        """off: the game computes and does not paint, many times faster"""
+        a = 0x482160
+        if self._redraw is None: self._redraw = self.read(a, 1)
+        self.write(a, self._redraw if on else b'\xc3')
+    def picture(self, path):
+        """a picture, also while the game does not paint"""
+        off = self._redraw is not None and self.read(0x482160, 1) == b'\xc3'
+        if off: self.drawing(True)
+        self.run(3, 1); self.shot(path, False)
+        if off: self.drawing(False)
+    # ---- the tool's own preview, as a player sees it while dragging
+    def preview(self, start, x1, y1, kind=1, bridge=3):
+        """what a drag from the piece `start` to a point would give: (where it ends, its price), or None. Nothing is laid."""
+        T = self.u32(TRACKS); app = self.u32(APP); x0, y0 = self.center(start); a = lambda v: struct.pack('<f', v)
+        self.fast(0x495480, T); self.w32(app + 0x138, bridge); self.w32(app + 0x13c, self.BRIDGES); self.w32(app + 0x140, self.TUNNELS)
+        self.write(T + 0x9c, bytes(4)); self.write(T + 0x1d1, bytes(4)); self.write(T + 0x118, struct.pack('<i', 1) + b'\0' + a(x0) + a(y0) + struct.pack('<iii', start, -1, -1))
+        self.fast(0x495580, T, 0, self.get(TRACKS, start))
+        n = self.count(TRACKS); r = self.fast(0x4a04c0, T, 0, float(x1), float(y1), 0, self.co, kind, 1.0, 0); cost = self.f32(T + 0x1d1); r -= (r >> 31) << 32
+        end = self.center(r) if r != -1 and self.valid(r, TRACKS) else None; plain = end and self.u32(self.get(TRACKS, r) + 0x226) == 0; made = self.count(TRACKS) - n
+        self.std(0x50dab0); self.fast(0x4a00b0, T)
+        return (end, cost, made, plain) if end else None
+    def lay_along(self, points, start, end=None, log=None, worth=26000.0):
+        """track from the piece `start` by way of the points (cells) to the last of them, or to the piece `end`: at each step the
+        drag that the tool's own preview shows to bring most for its price. (last piece, spent, how near it came)"""
+        here, cash, f, wet = start, self.cash(), self.blocked(), self.water(); goal = self.center(end)[:2] if end else points[-1]
+        dry = lambda p: not any((int(p[0]) + a, int(p[1]) + b) in wet for a in range(-2, 3) for b in range(-2, 3))
+        g = [self.center(here)]
+        for p in list(points[:-1]) + [goal]:
+            if math.dist(p, g[-1]) < 0.3: continue
+            w = self.way(f, g[-1], p) or self.way(f, g[-1], p, air=1) or [g[-1], p]; g += w[1:]
+        arc = [0.0]
+        for a, b in zip(g, g[1:]): arc.append(arc[-1] + math.dist(a, b))
+        def at(t):
+            t = max(0.0, min(arc[-1], t)); k = next(k for k in range(1, len(arc)) if arc[k] >= t - 1e-9); u = (t - arc[k - 1]) / ((arc[k] - arc[k - 1]) or 1); a, b = g[k - 1], g[k]
+            L = math.dist(a, b) or 1; return a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, -(b[1] - a[1]) / L, (b[0] - a[0]) / L
+        def where(p, frm):          # how far along the guide a place is, looking a little back and ahead
+            best = min((math.dist(at(t / 2)[:2], p), t / 2) for t in range(max(0, int(frm * 2) - 8), int(min(arc[-1], frm + 24) * 2) + 2)); return best[1], best[0]
+        t, bad = 0.0, 0
+        for _ in range(90):
+            c = self.center(here)
+            if math.dist(c, goal) < 0.4 or end and here != start and self.same_net(here, end) and math.dist(c, goal) < 2: break
+            best = None; left = arc[-1] - t
+            for d in (17, 14, 11, 9, 7, 5.5, 4, 3, 2, 1.2):
+                if d > left + 0.5 and d > 1.3 and d - left > 1.5: continue
+                for o in (0, .8, -.8, 1.8, -1.8, 3.5, -3.5, 6, -6):
+                    if abs(o) > d * 0.7: continue
+                    x, y, nx, ny = at(t + d); q = (x + nx * o, y + ny * o)
+                    if d >= left: q = goal
+                    r = self.preview(here, *q)
+                    if not r or r[2] < 2: continue
+                    e, cost = r[0], r[1]; near = math.dist(e, goal)
+                    if near > 0.6 and not r[3]: continue                         # the foot of a bridge cannot be built on from
+                    if math.dist(e, q) > 0.6 and near > 0.6: 
+                        if math.dist(e, c) < 2.5: continue
+                        cost += 40000                                  # it stopped short: something stands there
+                    u, off = where(e, t); v = (u - t) * worth - cost - off * 9000
+                    if best is None or v > best[0]: best = (v, q, u, cost)
+                if best and best[0] > 0 and d <= 9: break
+            if not best or best[0] < -150000: bad += 1
+            if not best: break
+            if self.cash() < best[3]: break                            # a player's tool would refuse it
+            r = self.lay(here, *best[1])
+            if not r or math.dist(self.center(r[0]), c) < 0.3: break
+            here, t = r[0], best[2]
+            if log: log([round(x, 1) for x in best[1]], [round(x, 1) for x in self.center(here)], round(t, 1), 'of', round(arc[-1], 1), round(cash - self.cash()))
+        return here, cash - self.cash(), math.dist(self.center(here), goal)
