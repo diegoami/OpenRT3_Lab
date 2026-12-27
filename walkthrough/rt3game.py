@@ -109,9 +109,9 @@ class RT3(Game):
         return self.i32(self.u32(TRACKS) + 0x125), cost
     def links(self, i): return struct.unpack('<3i', self.read(self.get(TRACKS, i) + 0x206, 12))
     def free_ends(self): return [i for i in self.ids(TRACKS) if min(self.links(i)[:2]) == -1]
-    def lay_path(self, points, start, end=None, step=5.0, log=None):
+    def lay_path(self, points, start, end=None, step=5.0, log=None, hard=()):
         """track along a line of points (cells) from the piece `start` to the piece `end`; (reached, spent)"""
-        goal = self.center(end) if end else points[-1]; todo = []; run = 0.0; last = points[0]
+        goal = self.center(end) if end else hard[0] if hard else points[-1]; todo = []; run = 0.0; last = points[0]
         for p in points[1:-1]:
             # long straight stretches are cut too
             d = math.dist(last, p); n = max(1, int(d / step))
@@ -121,6 +121,7 @@ class RT3(Game):
             last = p
         while todo and math.dist(todo[-1], goal) < step * 0.6: todo.pop()
         here, spent, cash = start, 0.0, self.cash()
+        todo += list(hard)[:-1]; goal = hard[-1] if hard else goal
         for i, q in enumerate(todo + [goal]):
             r = self.lay(here, *q)
             if not r and i < len(todo): continue          # this point cannot be reached: the next one
@@ -146,3 +147,134 @@ class RT3(Game):
         for n, s in enumerate(stations): self.fast(0x4b3160, orders, 0, n, self.stop(s, cars) if isinstance(s, int) else s)
         return self.fast(0x4b2140, engine, orders, 1, self.co)
     def speed(self, n): self.fast(0x434680, self.u32(WORLD), 0, n, 0, 0)
+    # ---- industries, land, money
+    TERRITORIES = 0x6cfc9c
+    INDUSTRY = ('Farm', 'Mine', 'Mill', 'Plant', 'Factory', 'Brewery', 'Distillery', 'Bakery', 'LoggingCamp', 'Processor', 'Oil Well', 'OilRefinery', 'Tool and Die')
+    def region(self, x, y): return self.fast(0x44e270, self.u32(0x62c120), 0, float(x), float(y))
+    def has_access(self, t): return self.fast(0x424010, self.company(), 0, t) != 0
+    def territories(self): return {i: self.text(self.get(self.TERRITORIES, i) + 4) for i in self.ids(self.TERRITORIES)}
+    def access_price(self, t): return self.flt(0x4879f0, self.get(self.TERRITORIES, t), 0, self.co)
+    def buy_access(self, t, price): self.fast(0x4c6a00, struct.pack('<4i', self.me, self.co, t, int(price)))
+    def industries(self):
+        """every industry: its kind, cell, owner, what it earned last year, and its price"""
+        out = []; tn = getattr(self, '_bt', None)
+        if tn is None: tn = self._bt = {i: self.text(self.get(BTYPES, i) + 4) for i in self.ids(BTYPES)}
+        for i in self.ids(BUILDINGS):
+            o = self.get(BUILDINGS, i); r = self.read(o, 0x3d4); k = tn.get(struct.unpack_from('<I', r, 0x3cc)[0], '?')
+            if not any(w in k for w in self.INDUSTRY) or 'z' == k[0]: continue
+            f = lambda a: struct.unpack_from('<f', r, a)[0]
+            x, y = self.cell(o); out.append(dict(id=i, kind=k, x=x, y=y, owner=struct.unpack_from('<i', r, 0x276)[0], last=f(0x314) - f(0x33c) - f(0x364), price=self.flt(0x40d540, o, 0, self.co)))
+        return out
+    def buy_industry(self, id, price): self.fast(0x4269b0, self.company(), 0, id, float(price))
+    def sell_industry(self, id, price): self.fast(0x426a10, self.company(), 0, id, float(price))
+    def can_borrow(self): return self.fast(0x427590, self.company()) != 0
+    def bond(self, amount=500000, years=30):
+        rate = self.flt(0x425880, self.company()); self.fast(0x4c6760, struct.pack('<4if', self.me, self.co, amount, years, rate)); return rate
+    def bonds(self):
+        c = self.company(); n = self.i32(c + 0x5b); r = self.read(c + 0x5f, 12 * n) if n else b''; return [struct.unpack_from('<iif', r, 12 * k) for k in range(n)]
+    def repay(self, k): self.fast(0x4c67d0, struct.pack('<3i', self.me, self.co, k))
+    def retire(self, train): self.fast(0x513050, struct.pack('<2i', -1, train))
+    def same_net(self, a, b): return self.fast(0x48e3c0, self.get(TRACKS, a), 0, b) != 0
+    def route(self, train, stops):
+        """new stops for a train that runs"""
+        t = self.get(TRAINS, train); n = self.i32(t + 4)
+        for k, s in enumerate(stops): self.fast(0x4b3160, t, 0, n + k, s if isinstance(s, bytes) else self.stop(s))
+        for _ in range(n): self.fast(0x4b3000, t, 0, 0)
+    def save(self, name): self.fast(0x444dd0, self.u32(WORLD), 0, name, 2)
+    def advance(self, ms=132, frames=20, note=None):
+        """lets time run a little; a dialog that opens is noted and answered with Enter"""
+        r = self.cmd(f'run {frames} {ms}')
+        for _ in range(40):
+            if not self.modal(): return
+            if note: note(self)
+            self.key(0xd); self.cmd(f'run 4 33')
+        raise RuntimeError('a dialog stays open')
+    # ---- where track can lie
+    def blocked(self):
+        """the ground that something stands on, in quarter cells: a function (x, y) -> bool"""
+        m = self.u32(0x62c120); w, h = self.i32(m + 0x215d), self.i32(m + 0x2161); p = self.u32(m + 0x2139); b = self.read(p, w * h // 8)
+        def f(x, y):
+            i, j = int(x * 4), int(y * 4)
+            if not (0 <= i < w and 0 <= j < h): return True
+            k = w * j + i; return b[k >> 3] >> (k & 7) & 1
+        return f
+    def corridor(self, town, q, side=1.0, half=2.3, reach=4.5):
+        """a free straight strip through or beside a town, met from the point q: (start, end, distance), nearest first"""
+        f = self.blocked(); out = []
+        def clear(ax, ay, bx, by, wid):
+            n = max(2, int(math.hypot(bx - ax, by - ay) / 0.12)); L = math.hypot(bx - ax, by - ay) or 1; nx, ny = -(by - ay) / L, (bx - ax) / L
+            return not any(f(ax + (bx - ax) * t / n + nx * o, ay + (by - ay) * t / n + ny * o) for t in range(n + 1) for o in ((-wid, 0, wid) if wid < 0.6 else [k * 0.2 for k in range(int(-wid / 0.2), int(wid / 0.2) + 1)]))
+        for a in range(24):
+            th = a * math.pi / 12; ux, uy = math.cos(th), math.sin(th)
+            for o in range(-int(reach * 4), int(reach * 4) + 1):
+                cx, cy = town[0] - uy * o / 4, town[1] + ux * o / 4; s = (cx - ux * half, cy - uy * half); e = (cx + ux * half, cy + uy * half)
+                v = (s[0] - q[0], s[1] - q[1]); L = math.hypot(*v) or 1; turn = math.acos(max(-1, min(1, (v[0] * ux + v[1] * uy) / L)))
+                if turn > 1.0: continue
+                out.append((abs(o) / 4 + turn * 1.2, s, e, (cx, cy), abs(o) / 4))
+        for sc, s, e, c, d in sorted(out):
+            ux, uy = (e[0] - s[0]) / (2 * half), (e[1] - s[1]) / (2 * half)
+            if not clear(*s, *e, 0.3): continue
+            if any(clear(c[0] - ux * 1.2 - uy * z, c[1] - uy * 1.2 + ux * z, c[0] + ux * 1.2 - uy * z, c[1] + uy * 1.2 + ux * z, 0.3) for z in (0.8, -0.8)): return s, e, d
+        return None
+    def way(self, f, p, q, margin=7.0, air=2):
+        """points from p to q round what stands in the way (f from blocked()), `air` quarter cells of air on each side"""
+        import heapq
+        ring = [(a, b) for a in range(-air, air + 1) for b in range(-air, air + 1) if math.hypot(a, b) <= air + 0.3]
+        free = lambda i, j: not any(f((i + a) / 4, (j + b) / 4) for a, b in ring)
+        near = lambda i, j: any(math.hypot(i / 4 - c[0], j / 4 - c[1]) < 0.8 for c in (p, q)) and not f(i / 4, j / 4)
+        ok = {}
+        def go(i, j):
+            if (i, j) not in ok: ok[i, j] = near(i, j) or free(i, j)
+            return ok[i, j]
+        def sight(a, b):
+            n = max(1, int(math.dist(a, b) * 2)); return all(go(round(a[0] + (b[0] - a[0]) * t / n), round(a[1] + (b[1] - a[1]) * t / n)) for t in range(n + 1))
+        s, e = (round(p[0] * 4), round(p[1] * 4)), (round(q[0] * 4), round(q[1] * 4))
+        if sight(s, e): return [p, q]
+        x0, x1, y0, y1 = min(s[0], e[0]) - margin * 4, max(s[0], e[0]) + margin * 4, min(s[1], e[1]) - margin * 4, max(s[1], e[1]) + margin * 4
+        D = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)]; best = {(s, -1): 0.0}; came = {}; heap = [(math.dist(s, e), s, -1)]; end = None
+        while heap:
+            _, c, d = heapq.heappop(heap); g0 = best[c, d]
+            if c == e: end = (c, d); break
+            for k, (a, b) in enumerate(D):
+                t = 0 if d < 0 else min((k - d) % 8, (d - k) % 8)
+                if t > 1: continue
+                n = (c[0] + a, c[1] + b)
+                if not (x0 <= n[0] <= x1 and y0 <= n[1] <= y1) or not go(*n): continue
+                v = g0 + math.hypot(a, b) + 1.5 * t
+                if v < best.get((n, k), 1e9): best[n, k] = v; came[n, k] = (c, d); heapq.heappush(heap, (v + math.dist(n, e), n, k))
+        if not end: return None
+        path = [end[0]]
+        while end in came: end = came[end]; path.append(end[0])
+        path.reverse(); out = [path[0]]; i = 0
+        while i < len(path) - 1:
+            j = len(path) - 1
+            while j > i + 1 and not sight(path[i], path[j]): j -= 1
+            out.append(path[j]); i = j
+        return [p] + [(a / 4, b / 4) for a, b in out[1:-1]] + [q]
+    def lay_along(self, points, start, end=None, log=None):
+        """track from the piece `start` by way of the points (cells), round whatever stands there; ends at the piece `end` if given.
+        (last piece, spent, how near it came to the last point)"""
+        here, cash = start, self.cash(); goal = self.center(end) if end else points[-1]; via = list(points[:-1]) + [goal]; f = self.blocked()
+        def heading():
+            c = self.center(here); n = [k for k in self.links(here)[:2] if k != -1]
+            if len(n) != 1: return None
+            q = self.center(n[0]); d = math.dist(c, q) or 1; return (c[0] - q[0]) / d, (c[1] - q[1]) / d
+        for no, v in enumerate(via):
+            last = no == len(via) - 1; tries = 0
+            while tries < 12:
+                c = self.center(here); left = math.dist(c, v)
+                if left < (0.15 if last else 1.5): break
+                w = self.way(f, c, v) or self.way(f, c, v, air=1) or [c, v]; q = w[1]; d = math.dist(c, q); moved = False
+                for reach in (5.5, 3.5, 2.0, 1.2):
+                    if d < reach and reach != 5.5 and d < reach * 0.6: continue
+                    t = min(1, reach / d) if d else 1; r = self.lay(here, c[0] + (q[0] - c[0]) * t, c[1] + (q[1] - c[1]) * t)
+                    if r and math.dist(self.center(r[0]), c) > 0.2: here = r[0]; moved = True; break
+                if end and self.same_net(here, end) and here != start: 
+                    if math.dist(self.center(here), goal) < 2: return here, cash - self.cash(), 0.0
+                if not moved:
+                    h = heading(); r = h and self.lay(here, c[0] + h[0] * 1.0, c[1] + h[1] * 1.0)
+                    if not r or math.dist(self.center(r[0]), c) < 0.2: break
+                    here = r[0]
+                tries += 1
+            if log: log(no, [round(x, 1) for x in v], [round(x, 1) for x in self.center(here)], round(cash - self.cash()))
+        return here, cash - self.cash(), math.dist(self.center(here), goal)

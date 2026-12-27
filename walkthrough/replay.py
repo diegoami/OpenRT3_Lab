@@ -1,0 +1,203 @@
+"""Plays a recording of rt3engine's bot in the original program, adapting where the game differs.
+
+    replay.py <recording folder> <port> <display> <out folder> [--first <line>] [--seed n] [--until year]
+
+What is kept: the lines and their way, the order of things, the locomotives, the stops, the kinds of industry.
+What is adapted: a line waits until it can join the company's track (a rule of some maps); a station takes the
+nearest free place; an industry is the best of the same kind that stands here; and whatever costs money waits
+until there is enough of it, in the order of the recording."""
+import sys, json, collections, os, time
+from rt3game import *
+a = sys.argv; rec, port, disp, out = a[1], int(a[2]), a[3], a[4]; opt = dict(zip(a[5::2], a[6::2]))
+os.makedirs(out, exist_ok=True); seed = int(opt.get('--seed', 1)); first = int(opt.get('--first', 0)); until = int(opt.get('--until', 1901))
+C = 92.0; log = open(f'{out}/log.txt', 'w')
+def say(*x):
+    s = ' '.join(str(v) for v in x); print(s, flush=True); log.write(s + '\n'); log.flush()
+
+# ---- the recording, without what was tried and taken back
+raw = [json.loads(l) for l in open(f'{rec}/orders.jsonl')][1:]; dec = {d['seq'] - 1: d for d in json.load(open(f'{rec}/decisions.json')) if d.get('seq')}; kept = []
+meant = {}   # what each order meant (dump of our own replay): kind of industry, price
+for l in open(opt['--meant']) if '--meant' in opt else []:
+    d = json.loads(l)
+    if 'n' in d: meant[d['n']] = d
+for n, o in enumerate(raw):
+    (k, v), = o['order'].items()
+    if k == 'remove-last-build': kept.pop()
+    else: kept.append(dict(n=n, tick=o['at_tick'], kind=k, v=v, cash=dec[n]['cash_before'], after=dec[n]['cash_after']))
+stations, paths, lines, items = [], [], [], []
+for o in kept:
+    k, v = o['kind'], o['v']
+    if k == 'build-trackside-station':
+        stations.append(dict(k=len(stations), at=(v['at'][0] / C, v['at'][1] / C), heading=v['heading'], size=v.get('size', 'small'), cost=o['cash'] - o['after'])); paths.append(('station', len(stations) - 1))
+    elif k == 'build-track-path':
+        ends = []
+        for j, p in zip(v['joins'], (v['points'][0], v['points'][-1])):
+            (w, e), = j.items(); t = paths[e['path']]
+            ends.append(('station', t[1]) if t[0] == 'station' else ('at', (p[0] / C, p[1] / C)))
+        L = dict(k=len(lines), ends=ends, points=[(x / C, y / C) for x, y in v['points']], tick=o['tick'], done=False)
+        L['cost'] = o['cash'] - o['after'] + sum(stations[e[1]]['cost'] for e in ends if e[0] == 'station' and not any(('station', e[1]) in M['ends'] for M in lines))
+        lines.append(L); paths.append(('line', L['k'])); items.append(dict(o, kind='line', line=L))
+    else:
+        if k == 'build-service': o['at'] = (v['at'][0] / C, v['at'][1] / C)
+        items.append(o)
+buys = 0
+for i in items:
+    if i['kind'] == 'buy-train': buys += 1; i['train'] = buys
+sched = collections.defaultdict(list)
+for i in items:
+    if i['kind'] == 'assign-schedule': sched[i['v']['train']].append(i)
+
+g = RT3(port, disp); g.run(5)
+if g.u32(WORLD): g.menu()
+g.new_scenario('Crossing the Alps' if 'alps' in rec else opt['--map'], seed); g.advance(33, 60); g.found_company(100000, 1000000, 'The Bot'); g.speed(5)
+E = {n: i for i, n in g.engines().items()}
+def engine(name):
+    w = name.replace(' Loco', '').replace('motive', '').split()[0].rstrip('0123456789').lower()
+    return next(i for n, i in E.items() if n.lower().startswith(w))
+SIZE = {'small': 'TudorStationSml', 'medium': 'TudorStationMed', 'large': 'TudorStationLrg'}
+KIND = {'FarmSheep': 'Farm Sheep', 'FarmDairy': 'Farm Dairy', 'Farm Orchard': 'Farm Orchard', 'FarmGrain': 'Farm Grain', 'FarmCattle': 'Farm Cattle', 'Iron Mine': 'IronMine', 'Logging Camp': 'LoggingCamp', 'Lumber Mill': 'LumberMill', 'PaperMill': 'PaperMill', 'Toy Factory': 'Toy Factory'}
+bt = {g.text(g.get(BTYPES, i) + 4): i for i in g.ids(BTYPES)}
+S = {}       # recorded station -> the game's number
+T = {}       # recorded train -> the game's number
+owned = {}   # recorded works -> building
+
+def net_piece(p, reach):
+    """the piece of the railway nearest to a place that can take another link"""
+    best = sorted((math.dist(g.center(i), p) + (0 if min(g.links(i)[:2]) == -1 else 1.0), i) for i in g.ids(TRACKS) if -1 in g.links(i))
+    return best[0][1] if best and best[0][0] <= reach else None
+def node_of(k): return g.u32(g.get(STATIONS, S[k]) + 8)
+def end_near(k, p):
+    """a free end of the track at a station, on the side that p lies on; else any piece there that takes a branch"""
+    n = node_of(k); c = g.center(n)
+    ends = [i for i in g.free_ends() if math.dist(g.center(i), c) < 6 and g.same_net(i, n)]
+    return min(ends, key=lambda i: math.dist(g.center(i), p)) if ends else net_piece(c, 8)
+def lay_line(L):
+    pts, ends = L['points'], L['ends']; have = [e[0] == 'at' and g.count(TRACKS) > 0 and net_piece(e[1], 9) is not None or e[0] == 'station' and e[1] in S for e in ends]
+    if not any(have):
+        if g.count(TRACKS): return 'must join'
+        s = stations[ends[0][1]]; r = g.place_near(bt[SIZE[s['size']]], *s['at'], s['heading'], reach=5, turns=(0, math.pi / 4, -math.pi / 4, math.pi / 2)); assert r, 'no place for the first station'
+        S[s['k']] = g.station_id(r[0]); say('   station', s['k'], g.text(g.get(STATIONS, S[s['k']]) + 0x46b), 'beside its place by', round(r[4], 2)); have[0] = True
+    if not have[0]: pts, ends, have = pts[::-1], ends[::-1], have[::-1]
+    start = end_near(ends[0][1], pts[1]) if ends[0][0] == 'station' else net_piece(ends[0][1], 9)
+    if start is None: return 'no start'
+    goal = None; hard = ()
+    if have[1]: goal = end_near(ends[1][1], pts[-2]) if ends[1][0] == 'station' else net_piece(ends[1][1], 9)
+    far = pts[-1]
+    if not goal:        # into the town by the free strip nearest to its middle, with track on both sides of the station
+        if ends[1][0] == 'at':   # a junction with a line that is not there yet: the town beside it
+            near = min((s for s in stations if s['k'] not in S), key=lambda s: math.dist(s['at'], ends[1][1])); ends = [ends[0], ('station', near['k'])]
+        s = stations[ends[1][1]]['at']; f = g.blocked(); pts = [pts[0]] + [p for p in pts[1:] if math.dist(p, s) > 8]; w = None
+        for q in range(1, 4):
+            if len(pts) < q: break
+            r = g.corridor(s, pts[-q]); w = r and g.way(f, pts[-q], r[0])
+            if w: pts = pts[:len(pts) - q + 1]; hard = w[1:] + [r[1]]; say('   the strip into town passes its middle at', r[2]); break
+        if not w: hard = [s]; say('   no free strip into town')
+    via = [pts[0]]
+    for p in pts[1:]:       # the way of the recording, a point every few cells, long straight parts cut
+        n = int(math.dist(via[-1], p) / 5.0)
+        if n: q = via[-1]; via += [(q[0] + (p[0] - q[0]) * k / n, q[1] + (p[1] - q[1]) * k / n) for k in range(1, n + 1)]
+    before = g.cash(); here, spent, off = g.lay_along(via[1:] + list(hard) if hard else via[1:] + [pts[-1]], start, goal)
+    if goal:
+        ok = g.same_net(here, goal) and (start != here)
+        say('   joined' if ok else '   NOT joined', 'spent', round(spent), 'end', [round(v, 1) for v in g.center(here)], 'goal', [round(v, 1) for v in g.center(goal)]); return 'ok' if ok else 'gap'
+    s = stations[ends[1][1]]; r = g.station_on_track(bt[SIZE[s['size']]], *s['at'], reach=8)
+    say('   spent', round(spent), 'end', [round(v, 1) for v in g.center(here)], 'of', [round(v, 1) for v in s['at']])
+    if not r: return 'no station'
+    S[s['k']] = g.station_id(r[0]); say('   station', s['k'], g.text(g.get(STATIONS, S[s['k']]) + 0x46b), 'cells from its place', r[2]); return 'ok'
+
+def buy_works(i):
+    m = meant[i['n']]['about']; want = KIND.get(m['kind'], m['kind']); cash = g.cash() - 20000
+    have = [w for w in g.industries() if w['owner'] == 0 and g.has_access(g.region(w['x'], w['y'])) and w['price'] <= min(max(cash, 0), m['price'] * 1.35) and w['last'] > 0]
+    pay = lambda w: w['last'] / w['price']; same = [w for w in have if w['kind'].replace(' ', '').lower() == want.replace(' ', '').lower()]
+    aim = m['last'] / m['price']; w = max(same, key=pay, default=None)
+    if not w or pay(w) < aim * 0.6: w = max(have, key=pay, default=w)
+    if not w or pay(w) < max(0.08, aim * 0.55): return False
+    g.buy_industry(w['id'], w['price']); owned[i['v']['works']] = w['id']
+    say('   bought', w['kind'], 'at', round(w['x']), round(w['y']), 'for', round(w['price']), 'earned', round(w['last']), '| recorded', m['label'], round(m['price']), round(m['last'])); return True
+
+def price(i):
+    k = i['kind']
+    if k == 'line': return i['line']['cost'] * 1.15
+    if k == 'buy-industry': return min(meant[i['n']]['about']['price'], 10**7) * 0.8
+    if k == 'buy-train': return i['cash'] - i['after'] + 5000
+    if k == 'build-service': return i['cash'] - i['after'] + 5000
+    if k == 'repay-bond': return 510000 + 150000
+    if k == 'buy-access': return i['cash'] - i['after']
+    return 0
+def joins(L): return g.count(TRACKS) == 0 and L['k'] == first or any(e[0] == 'at' and net_piece(e[1], 9) or e[0] == 'station' and e[1] in S for e in L['ends'])
+def stops_of(i): return [s - 1000000 for s in i['v']['stops']]
+def do(i):
+    """True: done or dropped. False: not yet, and nothing after it that costs money. None: not yet, the rest may go on"""
+    k, v = i['kind'], i['v']
+    if k in ('buy-shares', 'double-track'): return True
+    if k == 'line':
+        L = i['line']
+        if not joins(L): return None
+    if k == 'buy-train':
+        if i['train'] in gone: return True
+        s = sched[i['train']][0]
+        if not all(x in S for x in stops_of(s)): return None
+    if k in ('assign-schedule', 'retire-train', 'choose-cargo'):
+        if k == 'assign-schedule' and i is sched[v['train']][0]: return True
+        if v['train'] not in T:
+            if k == 'retire-train': gone.add(v['train']); return True
+            return None if k == 'assign-schedule' and v['train'] not in gone else True
+        if k == 'assign-schedule' and not all(x in S for x in stops_of(i)): return None
+    if k == 'build-service' and (g.count(TRACKS) == 0 or net_piece(i['at'], 6) is None): return None
+    if price(i) > g.cash(): return False
+    if k == 'line':
+        say(f"{g.date()} line {L['k']} cash {g.cash():.0f} recorded cost {L['cost']:.0f} recorded {1875 + L['tick'] // 360}"); r = lay_line(L); L['done'] = r == 'ok'; say('  ', r, 'cash', round(g.cash())); g.shot_line(L, out) if 0 else None; return True
+    if k == 'buy-industry':
+        r = buy_works(i); i['tries'] = i.get('tries', 0) + 1; return r or (True if i['tries'] > 6 else False)
+    if k == 'sell-industry':
+        if v['works'] in owned and g.valid(owned[v['works']]): b = owned[v['works']]; g.sell_industry(b, g.f32(g.get(BUILDINGS, b) + 0x27a) / 2); say('   sold', b)
+        return True
+    if k == 'issue-bond':
+        if not g.can_borrow(): i['late'] = i.get('late', 0) + 1; return None if i['late'] < 36 else True
+        say(f'{g.date()} bond at {g.bond():.3f}'); return True
+    if k == 'repay-bond':
+        b = g.bonds()
+        if not b: return True
+        g.repay(max(range(len(b)), key=lambda q: b[q][2])); say(f'{g.date()} repaid'); return True
+    if k == 'buy-access': p = g.access_price(v['territory']); say(f"{g.date()} access to {g.territories()[v['territory']]} for {p:.0f}"); g.buy_access(v['territory'], p); return True
+    if k == 'buy-train':
+        t = g.buy_train(engine(v['locomotive']), [S[x] for x in stops_of(sched[i['train']][0])], min(8, len(v['cars'])))
+        T[i['train']] = t; return True
+    if k == 'assign-schedule': g.route(T[v['train']], [S[x] for x in stops_of(i)]); return True
+    if k == 'retire-train': g.retire(T.pop(v['train'])); gone.add(v['train']); return True
+    if k == 'choose-cargo':
+        t = T[v['train']]; o = g.get(TRAINS, t); n = g.i32(o + 4); q = g.u32(o); st = v['station'] - 1000000
+        cid = [c for c in g.ids(CARGO) if g.text(g.get(CARGO, c) + 4) in v['cargo']]
+        for j in range(n):
+            e = bytearray(g.read(q + 0x33 * j, 0x33))
+            if st in S and struct.unpack_from('<H', e, 0x29)[0] == S[st]: g.write(q + 0x33 * j, g.stop(S[st], e[0x23], cid))
+        return True
+    if k == 'build-service':
+        r = g.station_on_track(bt['ServiceTower' if v['serves'] == 'tower' else 'Maintenance'], *i['at'], reach=6); return True
+    say('   what is', k); return True
+gone = set(); shots = 0
+def note(g):
+    global shots
+    shots += 1
+    if shots < 60: g.shot(f'{out}/dialog-{shots:02d}.png')
+todo = list(items); last = None; ledger = open(f'{out}/ledger.tsv', 'w'); rec_cash = [(i['tick'], i['cash']) for i in items]; t0 = time.time()
+while g.date()[0] < until:
+    y, m, d = g.date()
+    if (y, m) != last:
+        last = (y, m); tick = (y - 1875) * 360 + (m - 1) * 30; rest = []; stuck = False
+        for n, i in enumerate(todo):
+            if i['tick'] > tick: rest += todo[n:]; break
+            if stuck and price(i) > 0: rest.append(i); continue
+            r = do(i)
+            if r is None: rest.append(i)
+            elif r is False: rest.append(i); stuck = True
+        todo = rest
+        # a line whose date has come but that cannot join yet: the next one that can join is laid in its place
+        if any(i['kind'] == 'line' and i['tick'] <= tick for i in todo) and not stuck:
+            nxt = next((i for i in todo if i['kind'] == 'line' and joins(i['line'])), None)
+            if nxt and nxt['tick'] > tick: nxt['tick'] = tick; todo.remove(nxt); todo.insert(0, nxt); say(f"{g.date()} line {nxt['line']['k']} is brought forward")
+        rc = [c for t, c in rec_cash if t <= tick][-1]
+        ledger.write(f"{y}-{m:02d}\t{g.cash():.0f}\t{rc:.0f}\t{g.count(TRAINS)}\t{g.count(STATIONS)}\t{sum(L['done'] for L in lines)}\t{len(owned)}\t{sum(i['tick'] <= tick for i in todo)}\n"); ledger.flush()
+        if m == 1: say(f'--- {y} cash {g.cash():.0f} (recorded {rc:.0f}) trains {g.count(TRAINS)} stations {len(S)} lines {sum(L["done"] for L in lines)} works {len(owned)} waiting {sum(i["tick"] <= tick for i in todo)} bonds {len(g.bonds())} | {time.time() - t0:.0f} s'); g.shot(f'{out}/year-{y}.png')
+    if g.i32(g.u32(WORLD) + 0x19) != 5: g.speed(5)          # a report at the year's end leaves the game paused
+    g.advance(int(opt.get('--ms', 132)), 10, note)
