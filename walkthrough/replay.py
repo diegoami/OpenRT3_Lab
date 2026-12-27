@@ -74,6 +74,14 @@ def first_station(L):
     s = stations[L['ends'][0][1]]; r = g.place_near(bt[SIZE[s['size']]], *s['at'], s['heading'], reach=5, turns=(0, math.pi / 4, -math.pi / 4, math.pi / 2))
     S[s['k']] = g.station_id(r[0]); say('   station', s['k'], g.text(g.get(STATIONS, S[s['k']]) + 0x46b), 'beside its place by', round(r[4], 2))
 def plan_line(L):
+    # the town it goes to, and where the next line of the recording leaves from there
+    e = next((e for e in L['ends'] if not (e[0] == 'station' and e[1] in S or e[0] == 'at' and net_piece(e[1], 9))), None); L['onward'] = None
+    if e:
+        k = e[1] if e[0] == 'station' else min((s for s in stations if s['k'] not in S), key=lambda s: math.dist(s['at'], e[1]))['k']
+        for M in sorted(lines, key=lambda M: M['tick']):
+            if M is L or M['done']: continue
+            for j in (0, 1):
+                if M['ends'][j] == ('station', k): ps = M['points'] if j == 0 else M['points'][::-1]; L['onward'] = L['onward'] or next((p for p in ps if math.dist(p, ps[0]) > 7), ps[-1])
     g.save('plan.gms'); L['plan'] = planner.plan(L, S, g.date()[0], L.get('how')); L['how'] = L['plan'][3] if L['plan'] else None
     return L['plan']
 def lay_line(L):
@@ -176,12 +184,12 @@ def due(i):
     if not all(x in born for x in st): return i['tick']
     return max(born[x] for x in st) + max(0, i['tick'] - max(first_seen.get(x, i['tick']) for x in st))
 if '--bench' in opt:          # only the laying, with plenty of money and no time
-    g.book(0xd, 5e7); left = list(lines); t0 = time.time(); first_station(lines[first]); g.speed(0)
+    g.book(0xd, 6e7); [g.buy_access(t, g.access_price(t)) for t in (1, 2, 4)]; left = list(lines); t0 = time.time(); first_station(lines[first]); g.speed(0)
     while time.time() - t0 < float(opt['--bench']):
         L = next((L for L in left if joins(L) and not L.get('failed')), None)
         if not L: break
         say(f"line {L['k']} recorded {L['cost']:.0f}"); r = lay_line(L) if plan_line(L) else 'no way found'; say('  ', r, round(time.time() - t0, 1), 's')
-        if r == 'ok': left.remove(L); x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.picture(f"{out}/bench-{L['k']:02d}.png")
+        if r == 'ok': L['done'] = True; left.remove(L); x, y = g.center(max(g.ids(TRACKS))); g.look(x, y); g.picture(f"{out}/bench-{L['k']:02d}.png")
         else: L['failed'] = True
     say('left', [L['k'] for L in left]); sys.exit()
 todo = list(items); last = None; ledger = open(f'{out}/ledger.tsv', 'w'); rec_cash = [(i['tick'], i['cash']) for i in items]; t0 = time.time()

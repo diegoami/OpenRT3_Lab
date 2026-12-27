@@ -104,7 +104,7 @@ class RT3(Game):
     def center(self, i):
         c = struct.unpack('<12f', self.read(self.get(TRACKS, i) + 0x14, 48)); return (c[0] + c[3] + c[6] + c[9]) / 368, (c[2] + c[5] + c[8] + c[11]) / 368
     WOOD, STONE, STEEL = 3, 1, 0
-    TUNNELS, BRIDGES = 3, 3     # how readily the tool takes one: 0 never, 1 rare, 2 average, 3 common
+    TUNNELS, BRIDGES = 0, 2     # how readily the tool takes one: 0 never, 1 rare, 2 average, 3 common; the player sets both
     def lay(self, start, x1, y1, kind=1, radius=1.0, bridge=WOOD):
         """track from the piece `start` to a point, as one drag of the tool does; the last piece and its price, or None"""
         x0, y0 = self.center(start); a = lambda v: struct.pack('<f', v)
@@ -164,7 +164,7 @@ class RT3(Game):
     def has_access(self, t): return self.fast(0x424010, self.company(), 0, t) != 0
     def territories(self): return {i: self.text(self.get(self.TERRITORIES, i) + 4) for i in self.ids(self.TERRITORIES)}
     def access_price(self, t): return self.flt(0x4879f0, self.get(self.TERRITORIES, t), 0, self.co)
-    def buy_access(self, t, price): self.fast(0x4c6a00, struct.pack('<4i', self.me, self.co, t, int(price)))
+    def buy_access(self, t, price): self.fast(0x424030, self.company(), 0, t, 1); self.book(0xd, -int(price))
     def industries(self):
         """every industry that nobody owns and that earned something last year: kind, cell, earnings, price"""
         out = []; tn = getattr(self, '_bt', None)
@@ -207,7 +207,7 @@ class RT3(Game):
             if not (0 <= i < w and 0 <= j < h): return True
             k = w * j + i; return b[k >> 3] >> (k & 7) & 1
         return f
-    def corridor(self, town, q, side=1.0, half=2.3, reach=4.5):
+    def corridor(self, town, q, half=2.3, reach=4.5, onward=None):
         """a free straight strip through or beside a town, met from the point q: (start, end, distance), nearest first"""
         f = self.blocked(); out = []
         def clear(ax, ay, bx, by, wid):
@@ -219,7 +219,10 @@ class RT3(Game):
                 cx, cy = town[0] - uy * o / 4, town[1] + ux * o / 4; s = (cx - ux * half, cy - uy * half); e = (cx + ux * half, cy + uy * half)
                 v = (s[0] - q[0], s[1] - q[1]); L = math.hypot(*v) or 1; turn = math.acos(max(-1, min(1, (v[0] * ux + v[1] * uy) / L)))
                 if turn > 1.0: continue
-                out.append((abs(o) / 4 + turn * 1.2, s, e, (cx, cy), abs(o) / 4))
+                on = 0.0
+                if onward:          # where the next line will go from here
+                    v = (onward[0] - e[0], onward[1] - e[1]); L = math.hypot(*v) or 1; on = math.acos(max(-1, min(1, (v[0] * ux + v[1] * uy) / L)))
+                out.append((abs(o) / 4 + turn * 1.2 + on * 2.0, s, e, (cx, cy), abs(o) / 4))
         for sc, s, e, c, d in sorted(out):
             ux, uy = (e[0] - s[0]) / (2 * half), (e[1] - s[1]) / (2 * half)
             if not clear(*s, *e, 0.3): continue
@@ -321,7 +324,7 @@ class RT3(Game):
         end = self.center(r) if r != -1 and self.valid(r, TRACKS) else None; plain = end and self.u32(self.get(TRACKS, r) + 0x226) == 0; made = self.count(TRACKS) - n
         self.std(0x50dab0); self.fast(0x4a00b0, T)
         return (end, cost, made, plain) if end else None
-    def lay_along(self, points, start, end=None, log=None, worth=26000.0):
+    def lay_along(self, points, start, end=None, log=None, worth=26000.0, avoid=()):
         """track from the piece `start` by way of the points (cells) to the last of them, or to the piece `end`: at each step the
         drag that the tool's own preview shows to bring most for its price. (last piece, spent, how near it came)"""
         here, cash, f, wet = start, self.cash(), self.blocked(), self.water(); goal = self.center(end)[:2] if end else points[-1]
@@ -351,6 +354,7 @@ class RT3(Game):
                     r = self.preview(here, *q)
                     if not r or r[2] < 2: continue
                     e, cost = r[0], r[1]; near = math.dist(e, goal)
+                    if any(math.dist(e, b) < 0.9 for b in avoid): continue       # it led nowhere before
                     if near > 0.6 and not r[3]: continue                         # the foot of a bridge cannot be built on from
                     if math.dist(e, q) > 0.6 and near > 0.6: 
                         if math.dist(e, c) < 2.5: continue
