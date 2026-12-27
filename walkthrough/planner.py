@@ -9,7 +9,7 @@ class Planner:
     loud = False
     def __init__(self, twin, stations, kinds, say=lambda *x: None): self.h, self.stations, self.kinds, self.say = twin, stations, kinds, say
     def load(self, year):
-        h = self.h
+        h = self.h; self.year = year
         if h.u32(WORLD): h.menu()
         h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start('plan.gms'); h._wet = None; h.speed(0); h.drawing(False); h.advance(33, 1)
         h.book(0xd, 2e7)
@@ -54,9 +54,14 @@ class Planner:
             r = lay(s, x, y, **kw)
             if r and math.dist(w.center(r[0]), w.center(s)) > 0.2 or r and r[0] != s: drags.append((s, x, y, r[0], w.center(r[0])))
             return r
-        w.lay = noted
+        def again():             # after a lost piece: the game anew, and the drags so far
+            old = drags[:]; drags.clear(); w.lay = lay; self.load(self.year); mine = {}
+            for s, x, y, piece, end in old:
+                s = mine.get(s, s); r = lay(s, x, y); mine[piece] = r[0]; drags.append((s, x, y, r[0], w.center(r[0])))
+            w.lay = noted; return drags[-1][3] if drags else start
+        w.restore = again; w.lay = noted
         try: here, spent, off = w.lay_along(body + tail, start, goal, None, worth, avoid)
-        finally: del w.lay
+        finally: del w.lay; w.restore = None
         self.last = [d[4] for d in drags]; self.short = off
         if goal: return (spent, drags, None) if here != start and w.same_net(here, goal) and off < 2.5 else f'joint missed by {off:.1f}'
         kind = self.kinds[self.stations[town]['size']]; before = w.cash(); r = w.station_on_track(kind, *at, reach=6)
@@ -74,7 +79,7 @@ class Planner:
             nonlocal best, n
             n += 1; self.load(year); self.last, self.short = [], 999
             try: r = self.attempt(L, S, *how, avoid=bad.get(how, ()))
-            except Fault: r = 'a piece was lost'
+            except Fault as e: r = 'a piece was lost, ' + str(e)[:160]
             if not isinstance(r, str) and (not best or r[0] < best[0]):      # again without the previews, which can leave traces
                 last, short = self.last, self.short; self.load(year)
                 if not carry_out(self.h, (r[0], r[1], r[2], how), self.say) or r[2] and not self.h.station_on_track(self.kinds[self.stations[r[2][0]]['size']], *self.stations[r[2][0]]['at'], reach=7): r = f'does not repeat ({r[0]:.0f})'

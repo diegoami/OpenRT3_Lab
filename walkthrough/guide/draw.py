@@ -5,7 +5,7 @@ T = {'Trieste': (244.9, 37.9), 'Portogruaro': (204.2, 37.8), 'Venice': (182.8, 1
      'Sondrio': (77.0, 76.1), 'Klagenfurt': (245.5, 113.3), 'Zurich': (23.3, 171.3), 'Chur': (64.1, 129.8), 'Rottweil': (28.6, 232.2), 'Ulm': (82.3, 250.8), 'Augsburg': (120.4, 246.9), 'Memmingen': (92.3, 218.2),
      'Bolzano': (141.3, 99.7), 'Munich': (150.5, 228.7), 'Innsbruck': (142.8, 160.6), 'Rosenheim': (174.4, 207.1), 'Salzburg': (211.8, 205.0), 'Linz': (249.6, 239.0)}
 GOAL = {'Milan', 'Zurich', 'Munich', 'Venice'}
-# the seven steps of the guide: name, lines
+# the six steps of the guide: name, lines
 STEPS = [('Bergamo - Milan', [('Bergamo', 'Milan')]), ('East to Verona and Venice', [('Bergamo', 'Verona'), ('Verona', 'Venice')]), ('On to Trieste', [('Venice', 'Portogruaro'), ('Portogruaro', 'Trieste')]),
          ('North to the foot of the pass', [('Verona', 'Trento'), ('Trento', 'Bolzano')]), ('Over the Brenner to Munich', [('Bolzano', 'Innsbruck'), ('Innsbruck', 'Rosenheim'), ('Rosenheim', 'Munich')]),
          ('To Zurich', [('Munich', 'Memmingen'), ('Memmingen', 'Rottweil'), ('Rottweil', 'Zurich')])]
@@ -24,11 +24,11 @@ def svg(upto, only=False):
         for a, b in lines:
             o.append(f'<line x1="{X(T[a]):.0f}" y1="{Y(T[a]):.0f}" x2="{X(T[b]):.0f}" y2="{Y(T[b]):.0f}" stroke="{c}" stroke-width="{7 if new else 4}" stroke-linecap="round"/>')
         if new or upto == len(STEPS):
-            a, b = lines[len(lines) // 2]; mx, my = (X(T[a]) + X(T[b])) / 2, (Y(T[a]) + Y(T[b])) / 2
+            a, b = lines[len(lines) // 2]; mx, my = (X(T[a]) + X(T[b])) / 2, (Y(T[a]) + Y(T[b])) / 2; my -= 26 if n == 0 else 0
             o.append(f'<circle cx="{mx:.0f}" cy="{my:.0f}" r="15" fill="#fff" stroke="{c}" stroke-width="3"/><text x="{mx:.0f}" y="{my + 6:.0f}" text-anchor="middle" font-size="18" font-weight="bold" fill="{c}">{n + 1}</text>')
     for t, p in T.items():
         g = t in GOAL; o.append(f'<circle cx="{X(p):.0f}" cy="{Y(p):.0f}" r="{8 if g else 5}" fill="{"#d9a520" if g else "#fff"}" stroke="#2c261c" stroke-width="2"/>')
-        left = p[0] > 215; o.append(f'<text x="{X(p) + (-12 if left else 12):.0f}" y="{Y(p) - 9:.0f}" text-anchor="{"end" if left else "start"}" font-size="{20 if g else 16}" font-weight="{"bold" if g else "normal"}" fill="#2c261c" stroke="#f4efe2" stroke-width="4" paint-order="stroke">{t}</text>')
+        left = p[0] > 215; dy = 24 if t in ('Trieste', 'Verona', 'Milan', 'Munich') and p[1] < 40 else -9; o.append(f'<text x="{X(p) + (-12 if left else 12):.0f}" y="{Y(p) + dy:.0f}" text-anchor="{"end" if left else "start"}" font-size="{20 if g else 16}" font-weight="{"bold" if g else "normal"}" fill="#2c261c" stroke="#f4efe2" stroke-width="4" paint-order="stroke">{t}</text>')
     o.append('</svg>'); return '\n'.join(o)
 if __name__ == '__main__':
     d = sys.argv[1]; os.makedirs(d, exist_ok=True)

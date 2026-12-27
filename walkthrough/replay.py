@@ -6,7 +6,7 @@ What is kept: the lines and their way, the order of things, the locomotives, the
 What is adapted: a line waits until it can join the company's track (a rule of some maps); a station takes the
 nearest free place; an industry is the best of the same kind that stands here; and whatever costs money waits
 until there is enough of it, in the order of the recording."""
-import sys, json, collections, os, time
+import sys, json, collections, os, time, pickle
 from rt3game import *
 from planner import Planner, carry_out
 a = sys.argv; rec, port, disp, out = a[1], int(a[2]), a[3], a[4]; opt = dict(zip(a[5::2], a[6::2]))
@@ -214,6 +214,11 @@ if '--bench' in opt:          # only the laying, with plenty of money and no tim
         else: L['failed'] = True
     say('left', [L['k'] for L in left]); sys.exit()
 todo = list(items); last = None; ledger = open(f'{out}/ledger.tsv', 'w'); rec_cash = [(i['tick'], i['cash']) for i in items]; t0 = time.time()
+def keep(name):          # the game and what this script knows, to go on from
+    g.save(f'{name}.gms'); pickle.dump((todo, lines, stations, S, T, owned, born, gone, hauls, sched, items), open(f'{out}/{name}.pickle', 'wb'))
+if '--resume' in opt:
+    g.menu(); todo, lines, stations, S, T, owned, born, gone, hauls, sched, items = pickle.load(open(opt['--resume'] + '.pickle', 'rb')); planner.stations = stations
+    g.start(os.path.basename(opt['--resume']) + '.gms'); g.speed(0); g.drawing(False); g.advance(33, 1); g.speed(5); say('goes on from', g.date(), 'cash', round(g.cash()))
 while g.date()[0] < until:
     y, m, d = g.date()
     if (y, m) != last:
@@ -241,6 +246,6 @@ while g.date()[0] < until:
             if nxt['tick'] > tick and (any(i['kind'] == 'line' and i['tick'] <= tick for i in todo) or g.cash() > 1.7 * nxt['line']['track'] + 500000): nxt['tick'] = tick; todo.remove(nxt); todo.insert(0, nxt); say(f"{g.date()} line {nxt['line']['k']} is brought forward")
         rc = [c for t, c in rec_cash if t <= tick][-1]
         ledger.write(f"{y}-{m:02d}\t{g.cash():.0f}\t{rc:.0f}\t{g.count(TRAINS)}\t{g.count(STATIONS)}\t{sum(L['done'] for L in lines)}\t{len(owned)}\t{sum(i['tick'] <= tick for i in todo)}\n"); ledger.flush()
-        if m == 1: say(f'--- {y} cash {g.cash():.0f} (recorded {rc:.0f}) trains {g.count(TRAINS)} stations {len(S)} lines {sum(L["done"] for L in lines)} works {len(owned)} waiting {sum(i["tick"] <= tick for i in todo)} bonds {len(g.bonds())} | {time.time() - t0:.0f} s'); g.picture(f'{out}/year-{y}.png')
+        if m == 1: say(f'--- {y} cash {g.cash():.0f} (recorded {rc:.0f}) trains {g.count(TRAINS)} stations {len(S)} lines {sum(L["done"] for L in lines)} works {len(owned)} waiting {sum(i["tick"] <= tick for i in todo)} bonds {len(g.bonds())} | {time.time() - t0:.0f} s'); g.picture(f'{out}/year-{y}.png'); keep(f'{os.path.basename(out)}-{y}')
     if g.i32(g.u32(WORLD) + 0x19) != 5: g.speed(5)          # a report at the year's end leaves the game paused
     g.advance(int(opt.get('--ms', 66)), 10, note)

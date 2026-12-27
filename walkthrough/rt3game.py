@@ -4,7 +4,10 @@ import math
 BUILDINGS, BTYPES, CITIES, COMPANIES, PLAYERS, STATIONS, TRACKS, TRAINS, CARGO = 0x62b26c, 0x62b2fc, 0x62bae0, 0x62be10, 0x6ceb9c, 0x6cec20, 0x6cfca8, 0x6cfcbc, 0x62ba8c
 APP, WORLD, NEWGAME, CAMERA = 0x6cec74, 0x6cec78, 0x6cec7c, 0x62be68
 
+class Lost(Fault): pass      # a preview of the original can delete the real piece it began from
+
 class RT3(Game):
+    restore = None
     def seed(self, n):
         self.cmd('ms 1000000'); self.write(self.u32(APP) + 0x2c7, b'\0')      # (the loading picture: never drawn twice, whatever was shown last)
         self.w32(0x62431c, n * 0x9E3779B1 + 0x13572468); self.w32(0x624324, n * 0x85EBCA6B + 0x2468ace0); self.std(0x5a299e, 0x1357 + n)
@@ -322,9 +325,13 @@ class RT3(Game):
         self.fast(0x495580, T, 0, self.get(TRACKS, start))
         n = self.count(TRACKS); r = self.fast(0x4a04c0, T, 0, float(x1), float(y1), 0, self.co, kind, 1.0, 0); cost = self.f32(T + 0x1d1); r -= (r >> 31) << 32
         end = self.center(r) if r != -1 and self.valid(r, TRACKS) else None; plain = end and self.u32(self.get(TRACKS, r) + 0x226) == 0; made = self.count(TRACKS) - n
-        self.std(0x50dab0); self.fast(0x4a00b0, T)
+        self.std(0x50dab0)
+        if self.u32(T + 0x125) == start: self.w32(T + 0x125, 0xffffffff)      # the piece it began from is real track: not to be cleared with the preview
+        try: self.fast(0x4a00b0, T)
+        except Fault: raise Lost('the preview broke')
+        if not self.valid(start, TRACKS): raise Lost(f'{x1:.1f} {y1:.1f}')
         return (end, cost, made, plain) if end else None
-    def lay_along(self, points, start, end=None, log=None, worth=26000.0, avoid=()):
+    def lay_along(self, points, start, end=None, log=None, worth=26000.0, avoid=(), sides=0):
         """track from the piece `start` by way of the points (cells) to the last of them, or to the piece `end`: at each step the
         drag that the tool's own preview shows to bring most for its price. (last piece, spent, how near it came)"""
         here, cash, f, wet = start, self.cash(), self.blocked(), self.water(); goal = self.center(end)[:2] if end else points[-1]
@@ -355,10 +362,10 @@ class RT3(Game):
             L = math.dist(a, b) or 1; return a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, -(b[1] - a[1]) / L, (b[0] - a[0]) / L
         def where(p, frm):          # how far along the guide a place is, looking a little back and ahead
             best = min((math.dist(at(t / 2)[:2], p), t / 2) for t in range(max(0, int(frm * 2) - 8), int(min(arc[-1], frm + 24) * 2) + 2)); return best[1], best[0]
-        t, bad = 0.0, 0
+        t, bad, poison = 0.0, 0, []
         for _ in range(90):
             c = self.center(here)
-            if math.dist(c, goal) < 0.4 or end and here != start and self.same_net(here, end) and math.dist(c, goal) < 2: break
+            if math.dist(c, goal) < 0.4 or end and here != start and self.same_net(here, end) and math.dist(c, goal) < 2: break        # there
             best = None; left = arc[-1] - t
             for d in (17, 14, 11, 9, 7, 5.5, 4, 3, 2, 1.2):
                 if d > left + 0.5 and d > 1.3 and d - left > 1.5: continue
@@ -366,7 +373,12 @@ class RT3(Game):
                     if abs(o) > d * 0.7: continue
                     x, y, nx, ny = at(t + d); q = (x + nx * o, y + ny * o)
                     if d >= left: q = goal
-                    r = self.preview(here, *q)
+                    turn = math.atan2(q[1] - c[1], q[0] - c[0])
+                    if any(math.dist(c, b) < 0.3 and abs((turn - a + math.pi) % (2 * math.pi) - math.pi) < 0.22 for b, a in poison): continue
+                    try: r = self.preview(here, *q)
+                    except Lost:
+                        if not self.restore or len(poison) > 60: raise
+                        poison.append((c, turn)); here = self.restore(); continue        # nothing more in that direction from here
                     if not r or r[2] < 2: continue
                     e, cost = r[0], r[1]; near = math.dist(e, goal)
                     if any(math.dist(e, b) < 0.9 for b in avoid): continue       # it led nowhere before
@@ -378,6 +390,24 @@ class RT3(Game):
                     if best is None or v > best[0]: best = (v, q, u, cost)
                 if best and best[0] > 0 and d <= 9: break
             if not best or best[0] < -150000: bad += 1
+            if not best and sides < 3 and (end is None or here != end):       # stuck: a side step to where the way is open, and on from there
+                side = None
+                for d in (3, 5, 8, 12):
+                    for a in range(0, 360, 20):
+                        turn = math.radians(a); q = (c[0] + d * math.cos(turn), c[1] + d * math.sin(turn))
+                        if any(math.dist(c, b) < 0.3 and abs((turn - z + math.pi) % (2 * math.pi) - math.pi) < 0.22 for b, z in poison): continue
+                        try: r = self.preview(here, *q)
+                        except Lost:
+                            if not self.restore or len(poison) > 60: raise
+                            poison.append((c, turn)); here = self.restore(); continue
+                        if not r or r[2] < 2 or not r[3] or math.dist(r[0], c) < 2.2 or any(math.dist(r[0], b) < 0.9 for b in avoid): continue
+                        v = -math.dist(r[0], goal) * 9000 - r[1] - (30000 if math.dist(r[0], q) > 0.6 else 0)
+                        if side is None or v > side[0]: side = (v, q, r[1])
+                if side and self.cash() > side[2]:
+                    r = self.lay(here, *side[1])
+                    if r and math.dist(self.center(r[0]), c) > 1:
+                        here = r[0]; c = self.center(here); rest = [p for p in points[:-1] if math.dist(p, goal) < math.dist(c, goal) - 2]
+                        end2, _, off = self.lay_along(rest + [points[-1]], here, end, log, worth, avoid, sides + 1); return end2, cash - self.cash(), off
             if not best: break
             if self.cash() < best[3]: break                            # a player's tool would refuse it
             r = self.lay(here, *best[1])
