@@ -246,7 +246,7 @@ class RT3(Game):
     # ---- where track can lie
     def blocked(self):
         """the ground that something stands on, in quarter cells: a function (x, y) -> bool"""
-        m = self.u32(0x62c120); w, h = self.i32(m + 0x215d), self.i32(m + 0x2161); p = self.u32(m + 0x2139); b = self.read(p, w * h // 8)
+        m = self.u32(0x62c120); w, h = self.i32(m + 0x215d), self.i32(m + 0x2161); p = self.u32(m + 0x2139); n = w * h // 8 + 1; b = b''.join(self.read(p + k, min(0x8000, n - k)) for k in range(0, n, 0x8000))
         def f(x, y):
             i, j = int(x * 4), int(y * 4)
             if not (0 <= i < w and 0 <= j < h): return True
@@ -351,6 +351,7 @@ class RT3(Game):
         """off: the game computes and does not paint, many times faster"""
         a = 0x482160
         if self._redraw is None: self._redraw = self.read(a, 1)
+        if self._redraw == b'\xc3': self._redraw = b'\x56'          # another program had switched it off
         self.write(a, self._redraw if on else b'\xc3')
     def picture(self, path):
         """a picture, also while the game does not paint"""

@@ -1,0 +1,365 @@
+"""mirror.py: carries the orders of another program out in the running game, in a player's words, and answers each.
+
+  mirror.py <port:display[:port:display of a second copy, where drags are tried]> start <Scenario> <seed> <save.gms>          a new game, a company, its first day saved
+  mirror.py <port:display> turn <save.gms> <orders.jsonl> <answers.jsonl> <next.gms> [picture.png]
+  mirror.py <port:display> loop <folder> <first turn> <turns> <the asking command>   turn after turn in one running game
+
+The remote control calls the game's own functions. Several of them do what they are told: what a player may do is looked at
+only behind the button. So every order here first makes the button's own checks (money, rights, place, date, limits), at the
+game's own price, and is refused where the button would refuse."""
+import sys, json, math, struct, os
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from rt3game import *
+import planner
+from planner import Planner
+
+CELL = 92.0
+WHY = ('money', 'water', 'ground', 'building', 'edge', 'track', 'rights', 'not-there', 'not-yet', 'limit', 'adapter', 'other')
+BOOKS = dict(express=1, freight=2, industry=3, misc_in=4, track=5, stations=6, trains=7, fuel=8, interest=9, overhead=0xa, salaries=0xb, misc=0xc, cash=0xd,
+             loads=0x16, loads_express=0x18, loads_freight=0x1a, book=0x1d, miles=0x25, speed=0x26, profit=0x2b)
+
+class Refused(Exception):
+    def __init__(self, why, said=''): super().__init__(why); self.why, self.said = why, said
+
+class Mirror:
+    STYLE = 'ClpbrdStation'
+    def __init__(self, g, twin=None, say=lambda *x: print(*x, flush=True)): self.g, self.twin, self.say = g, twin, say; self.events = []; self.at_station = {}; self.paid = {}; self.bought = {}
+    # ---- what the buttons look at
+    def cash(self): return self.g.flt(0x42a5d0, self.g.company(), 0, 0xd, 0x2329)          # the live value the buttons read
+    def pay(self, price):
+        if price > self.cash(): raise Refused('money', f'costs {price:,.0f}, there is {self.cash():,.0f}')
+    def rights(self, x, y):
+        g = self.g; t = g.get(g.TERRITORIES, g.region(x, y)); r = g.i32(t) if g.i32(t + 0x31) else g.i32(t + 0x35)
+        if not g.has_access(r): raise Refused('rights', g.text(g.get(g.TERRITORIES, r) + 4))
+    def date(self): y, m, d = self.g.date(); return dict(year=y, month=m, day=d)
+    def at(self, o): x, y = self.g.cell(o); return [round(x * CELL, 1), round(y * CELL, 1)]
+    def building(self, at, reach=1.5):
+        """the building nearest to a place, within a cell and a half"""
+        g = self.g; x, y = at[0] / CELL, at[1] / CELL; best = None
+        for i in g.ids(BUILDINGS):
+            o = g.get(BUILDINGS, i); cx, cy = g.cell(o); d = math.hypot(cx - x, cy - y)
+            if d <= reach and (best is None or d < best[0]): best = (d, i, o)
+        if not best: raise Refused('not-there', f'nothing within {reach} cells')
+        return best[1], best[2]
+    # ---- the orders
+    def buy_industry(self, q):
+        g = self.g; i, o = self.building(q['industry']['at']); kind = g.typename(g.fast(g.u32(g.u32(o) + 0x80), o))
+        bare = lambda t: t.replace(' ', '').lower()
+        if bare(kind) not in (bare(q['industry'].get('kind', '')), bare(q['industry'].get('file', ''))): raise Refused('not-there', f'there stands {kind}')
+        if g.i32(o + 0x276): raise Refused('other', f'it belongs to company {g.i32(o + 0x276)}')
+        self.rights(*g.cell(o)); price = g.flt(0x40d540, o, 0, g.co); self.pay(price)
+        g.buy_industry(i, price)
+        if g.i32(o + 0x276) != g.co: raise Refused('other', 'it did not become ours')
+        return dict(industry=dict(at=self.at(o), kind=kind))
+    def sell_industry(self, q):
+        g = self.g; i, o = self.building(q['industry']['at'])
+        if g.i32(o + 0x276) != g.co: raise Refused('not-there', 'it is not ours')
+        g.sell_industry(i, g.f32(o + 0x27a) / 2)                                             # the button gives half of what was paid
+        return dict(industry=dict(at=self.at(o)))
+    def issue_bond(self, q):
+        g = self.g; c = g.company()
+        if g.i32(c + 0x5b) >= 20: raise Refused('limit', 'twenty bonds')
+        if not g.can_borrow(): raise Refused('money', 'no credit')
+        n = g.i32(c + 0x5b); rate = g.bond(500000, 30)
+        if g.i32(c + 0x5b) != n + 1: raise Refused('other', 'no bond came')
+        return dict(bond=dict(rate=round(rate, 4)))
+    def repay_bond(self, q):
+        g = self.g; want = q['bond']; have = g.bonds()
+        k = next((k for k, b in enumerate(have) if abs(b[2] * (100 if b[2] < 1 else 1) - want['rate']) < 0.6 and b[1] == want.get('due', b[1])), None)
+        if k is None: raise Refused('not-there', str(have))
+        self.pay(have[k][0]); g.repay(k); return None
+    # ---- lines
+    def kind(self, size): return self.g.btype(self.STYLE + dict(small='Sml', medium='Med', large='Lrg')[size])
+    def spot(self, q): x, y = q['station']['at']; return x / CELL, y / CELL
+    def described(self, g, b, name=None):
+        o = g.get(BUILDINGS, b); n = g.station_id(b); s = g.get(STATIONS, n); x, y = g.center(g.u32(s + 8))
+        return dict(at=self.at(o) if g is self.g else None, stop=[round(x * CELL, 1), round(y * CELL, 1)], heading=round(self.turn(g, o), 5), name=g.text(s + 0x46b))
+    def turn(self, g, o): p = g.alloc(16); g.fast(0x52e880, o, 0, p, p + 4, p + 8); return struct.unpack('<f', g.read(p + 4, 4))[0]
+    def station(self, g, q):
+        """the nearest spot the game takes, turned as ordered: within a cell, or within two if there is none (`landed` tells); the building's number"""
+        x, y = self.spot(q); k = self.kind(q['size']); r = g.place_near(k, x, y, q['heading'], reach=1.0) or g.place_near(k, x, y, q['heading'], reach=2.0)
+        return r[0] if r else None
+    def build_station(self, q):
+        g = self.g; x, y = self.spot(q)
+        if 'on_track' in q:
+            ox, oy = (v / CELL for v in q['on_track']); r = g.station_on_track(self.kind(q['size']), ox, oy, reach=2.0); b = r and r[0]
+        else: b = self.station(g, q)
+        if not b: ok, said = g.can_place(self.kind(q['size']), x, y, q.get('heading', 0.0)); raise Refused(self.reason(said), said)
+        self.at_station[tuple(q['station']['at'])] = b; return dict(station=self.described(g, b))
+    def reason(self, said):
+        t = said.lower()
+        for w, k in (('cash', 'money'), ('afford', 'money'), ('water', 'water'), ('steep', 'ground'), ('uneven', 'ground'), ('slope', 'ground'), ('territor', 'rights'), ('access', 'rights'), ('edge', 'edge'), ('track', 'track'), ('build', 'building')):
+            if w in t: return k
+        return 'other'
+    def find_station(self, w):
+        """a station of ours by its place"""
+        g = self.g; b = self.at_station.get(tuple(w['at']))
+        if b: return b
+        best = min(((math.dist(self.at(g.get(BUILDINGS, g.i32(g.get(STATIONS, n) + 4))), w['at']), g.i32(g.get(STATIONS, n) + 4)) for n in g.ids(STATIONS) if g.i32(g.get(BUILDINGS, g.i32(g.get(STATIONS, n) + 4)) + 0x276) == g.co), default=None)
+        if not best or best[0] > 4 * CELL: raise Refused('not-there', w.get('name', ''))
+        return best[1]
+    # the drags are tried in a second copy of the game first, as a player looks at the preview before letting go
+    def twin_at(self, save):
+        h = self.twin
+        if h.u32(WORLD): h.menu()
+        h.start(save); h._wet = None; h.speed(0); h.drawing(False); h.run(2); h.book(0xd, 2e7); return h
+    def corners(self, pts, off):
+        """the points without those that lie within `off` cells of the straight between their neighbours"""
+        if len(pts) < 3: return pts
+        (ax, ay), (bx, by) = pts[0], pts[-1]; L = math.dist(pts[0], pts[-1]) or 1e-9
+        d = [abs((bx - ax) * (ay - y) - (ax - x) * (by - ay)) / L for x, y in pts]; k = max(range(len(pts)), key=lambda i: d[i])
+        return pts[:1] + pts[-1:] if d[k] <= off else self.corners(pts[:k + 1], off)[:-1] + self.corners(pts[k:], off)
+    def as_ordered(self, h, pts, a, b, worth):
+        """the bot's own points, dragged one after another from station a's track to station b's; (price, drags) or a word"""
+        why = []; best = None
+        # as they are first; then with fewer points, and with room for the last bend before each station
+        for off, room in ((0.15, 1.5), (0.4, 1.5), (0.8, 1.5), (0.4, 5), (0.8, 5), (1.5, 5), (0.8, 9), (1.5, 9), (2.5, 9), (2.5, 14)):
+            self.twin_at('mirror-both.gms'); P = h.pieces(); node = lambda n: h.u32(h.get(STATIONS, n) + 8)
+            ends = lambda n: [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and min(q[2][:2]) == -1]
+            start = min(ends(a), key=lambda i: math.dist(P[i][:2], pts[0])); goal = min(ends(b), key=lambda i: math.dist(P[i][:2], pts[-1])); end = h.center(goal)[:2]; begin = h.center(start)[:2]
+            way = [q for q in self.corners(pts, off)[1:-1] if math.dist(q, begin) > room and math.dist(q, end) > room] + [end]; here = start; drags = []; before = h.cash(); missed = 0
+            for x, y in way:
+                if drags and (x, y) != end and math.dist((x, y), h.center(here)) < 1.0: continue
+                r = h.lay(here, x, y)
+                if not r or r[0] in (here, goal) and not h.same_net(start, goal): missed += 1; continue       # refused: on to the next point
+                drags.append((here, x, y, r[0], h.center(r[0]))); here = r[0]
+            price = before - h.cash()
+            if not drags or not h.same_net(start, goal): why.append(f'{off}/{room}: {math.dist(h.center(here), end):.1f} cells short'); continue
+            if not best or price < best[0]: best = (price, drags, None, ('as ordered', off, room, missed, 0))
+            if price <= worth * 1.1 + 10000: break
+        return best if best and best[0] <= worth * 1.35 + 20000 else '; '.join(why) + (f'; {best[0]:,.0f}' if best else '')
+    def lay_track(self, q):
+        """one line with the stations at its ends, if they are to be built: looked at in the second game, then done here"""
+        if not self.twin: raise Refused('adapter', 'no second game to look at the drags')
+        g, h = self.g, self.twin; pts = [(x / CELL, y / CELL) for x, y in q['points']]; new = q['_stations']; g.save('mirror-0.gms'); E = q['ends']
+        if any(e == 'free' or 'station' not in e for e in E): raise Refused('adapter', 'only from station to station so far')
+        key = [tuple(e['station']['at']) for e in E]; order = {tuple(o['station']['at']): o for o in new}; old = {k: self.find_station(e['station']) for k, e in zip(key, E) if k not in order}
+        def ready(which, name):
+            self.twin_at('mirror-0.gms'); S = {}
+            for i, k in enumerate(key):
+                b = old.get(k) or (self.station(h, order[k]) if i in which else None)
+                if k in old or i in which:
+                    if not b: return None
+                    S[i] = h.station_id(b)
+            h.save(name); return S
+        plan = None; both = ready((0, 1), 'mirror-both.gms')
+        if not both: self.say('   the stations are not both accepted where they were ordered')
+        if both:
+            r = self.as_ordered(h, pts, both[0], both[1], q['cost'])
+            if isinstance(r, str): self.say('   as ordered:', r)
+            else: plan = r; places = (0, 1)
+        L = dict(ends=[('station', 0), ('station', 1)], points=pts, track=q['cost'], own=True); year = g.date()[0]
+        st = [dict(k=i, at=tuple(v / CELL for v in k), heading=order.get(k, {}).get('heading', 0.0), size=order.get(k, {}).get('size', 'small')) for i, k in enumerate(key)]
+        for which in ((0, 1), (0,), (1,)):
+            if plan: break
+            if len(which) == 1 and key[1 - which[0]] not in order: continue
+            S = ready(which, 'plan.gms')
+            if S is None: continue
+            pl = Planner(h, st, {s: self.kind(s) for s in ('small', 'medium', 'large')}, self.say); planner.NEAR = 4000; r = pl.plan(L, S, year, tries=14)
+            if r: plan = r; places = which
+        if not plan: raise Refused('track', 'no way found')
+        # the price as a whole, before anything stands
+        need = plan[0] + sum(o['cost'] for o in new); self.pay(need)
+        done = []; before = self.cash()
+        for i in places:
+            if key[i] in order:
+                o = order[key[i]]; c = self.cash(); b = self.station(g, o)
+                if not b: raise Refused('building', f'the station of order {o["order"]}')
+                self.at_station[key[i]] = b; done.append((o, b)); self.paid[b] = round(c - self.cash())
+        g.TUNNELS = plan[3][4]; mine = {}; laid = 0; said = ''
+        for s, x, y, piece, end in plan[1]:
+            s = mine.get(s, s); left = plan[0] - laid
+            if left > self.cash() and laid == 0: said = f'the line costs {plan[0]:,.0f}, there is {self.cash():,.0f}'; break
+            c = self.cash(); r = g.lay(s, x, y) if g.valid(s, TRACKS) else None
+            if not r or math.dist(g.center(r[0]), end) > 0.6: said = 'a drag came out otherwise than in the second game'; break
+            if self.cash() < 0: said = 'the cash went below nothing'; break
+            laid += c - self.cash(); mine[piece] = r[0]
+        for i in (0, 1):
+            if i not in places and not said:
+                o = order[key[i]]; c = self.cash(); r = g.station_on_track(self.kind(o['size']), *st[i]['at'], reach=7)
+                if not r: said = f'no place for the station of order {o["order"]} on the track'
+                else: self.at_station[key[i]] = r[0]; done.append((o, r[0])); self.paid[r[0]] = round(c - self.cash())
+        q['_done'] = done; joined = not said and g.hang_together([g.station_id(self.at_station[k] if k in self.at_station else old[k]) for k in key])
+        way = [list(round(v * CELL, 1) for v in d[4]) for d in plan[1]]; self.say(f'   the line by {plan[3]}: {laid:,.0f} here, {q["cost"]:,} there, joined {joined}')
+        q['_landed'] = dict(points=way, pieces=g.own(), how=str(plan[3][0]), track_cost=round(laid))
+        if said and not laid: raise Refused('money' if 'costs' in said or 'cash' in said else 'track', said)
+        if not joined: raise Refused('part', said or 'the stations do not hang together')
+        return q['_landed']
+    # ---- trains
+    CAR_TYPES = 0x62ba88
+    def on_sale(self, e):
+        """as the list of the Buy window: some engine of this type may be bought today by this company"""
+        g = self.g; tab = getattr(self, '_ct', None)
+        if tab is None:
+            tab = self._ct = {}
+            for i in g.ids(self.CAR_TYPES):
+                o = g.get(self.CAR_TYPES, i)
+                if g.i32(o + 0x41) in (2, 3): tab.setdefault(g.i32(o + 0x126), []).append(o)
+        return any(g.fast(0x41d550, o, 0, g.co, g.me) for o in tab.get(e, []))
+    def buy_train(self, q):
+        g = self.g; want = q['locomotive']['name']; e = next((i for i, n in g.engines().items() if n.strip() == want or n.startswith(want)), None)
+        if e is None: raise Refused('not-there', want)
+        if not self.on_sale(e): raise Refused('not-yet', want)
+        price = round(g.flt(0x4619c0, g.get(g.ENGINES, e), 0, g.co, g.me))
+        if price > self.cash() + 500: raise Refused('money', f'costs {price:,}, there is {self.cash():,.0f}')
+        S = [g.station_id(self.find_station(s)) for s in q['stops']]
+        if not g.hang_together(S): raise Refused('track', 'its stops do not hang together')
+        n = g.buy_train(e, S, q['cars'])
+        if not g.valid(n, TRAINS): raise Refused('other', 'no train came')
+        self.bought[q['order']] = n
+        for w in q.get('takes', []): self.takes(n, w['station'], w['takes'])
+        return dict(train=dict(number=n, price=price))
+    CARGOES = 0x62ba8c
+    def takes(self, t, at, what):
+        """sets what a train loads at one stop, or at all (None), in the field that the stop's list of cargoes sets"""
+        g = self.g; o = g.get(TRAINS, t); first, n = g.u32(o), g.i32(o + 4); want = at and g.station_id(self.find_station(at)); hit = 0
+        if isinstance(what, str): code = dict(any=900, express=901, goods=902)[what]
+        else:
+            if len(what) != 1: raise Refused('adapter', 'several cargoes for one stop are not made yet')
+            code = next((i for i in g.ids(self.CARGOES) if g.text(g.get(self.CARGOES, i) + 4) == what[0]), None)
+            if code is None: raise Refused('not-there', what[0])
+        for k in range(n):
+            e = first + 0x33 * k
+            if want is None or struct.unpack('<H', g.read(e + 0x29, 2))[0] == want: g.write(e + 0x28, bytes([g.read(e + 0x28, 1)[0] & 0xbf])); g.w32(e + 0x24, code); hit += 1
+        if not hit: raise Refused('not-there', 'the train does not stop there')
+    def train_takes(self, q):
+        w = q['train']; t = self.bought.get(w['made_by']) if 'made_by' in w else self.find_train(w)
+        if t is None: raise Refused('not-there', str(w))
+        self.takes(t, q.get('station'), q['takes']); return dict(train=dict(number=t))
+    def find_train(self, w):
+        """the k-th of the company's trains, as the save has them, and of the right locomotive"""
+        g = self.g; own = [t for t in g.ids(TRAINS) if g.i32(g.get(TRAINS, t) + 0x51) == g.co]; k = w.get('number', 0)
+        if not 1 <= k <= len(own): raise Refused('not-there', f'train {k} of {len(own)}')
+        return own[k - 1]
+    def send_train(self, q):
+        g = self.g; t = self.find_train(q['train']); S = [g.station_id(self.find_station(s)) for s in q['stops']]
+        if not g.hang_together(S): raise Refused('track', 'its stops do not hang together')
+        g.route(t, S); return dict(train=dict(number=t))
+    def retire_train(self, q):
+        g = self.g; t = self.find_train(q['train']); g.retire(t); g.run(2)
+        if g.valid(t, TRAINS): raise Refused('other', 'it is still there')
+        return None
+    # ---- beside the line
+    def build_service(self, q):
+        g = self.g; k = g.btype(dict(tower='ServiceTower', shed='Maintenance')[q['what']]); x, y = (v / CELL for v in q['on_track']); r = None
+        for reach in (1.0, 3.0, 6.0):                  # the nearest piece of the line where the game takes it
+            r = g.station_on_track(k, x, y, reach=reach)
+            if r: break
+        if not r: raise Refused('building', 'no place beside the line within six cells')
+        return dict(service=dict(what=q['what'], at=self.at(g.get(BUILDINGS, r[0])), off=round(r[2] * CELL, 1)))
+    # ---- rights and shares
+    def set_dividend(self, q):
+        g = self.g; c = g.company(); v = q['cents'] / 100; cap = max(g.flt(0x426260, c), g.f32(c + 0x4b))
+        if v > cap + 0.001: raise Refused('limit', f'at most {cap:.2f}')
+        g.fast(0x4c6990, struct.pack('<2if', g.me, g.co, v)); return None
+    def buy_shares(self, q):
+        """the player's own money; the game's own test of what they may buy, with credit on their shares as the button gives"""
+        g = self.g; me = g.chairman(); co = g.co if q['of'] == 'own' else q['of']['id']; n = q['shares']; o = g.get(COMPANIES, co); free = g.i32(o + 0x47) - sum(g.i32(g.get(PLAYERS, p) + 0x15d + 4 * co) for p in g.ids(PLAYERS))
+        if n > max(free, 0): raise Refused('limit', f'{free} free shares')
+        if not g.fast(0x476ff0, me, 0, co, 1, n) & 255: raise Refused('money', 'the player has not the credit')
+        purse = lambda: struct.unpack('<d', g.read(me + 0x154, 8))[0]; had, held = purse(), g.i32(me + 0x15d + 4 * co); g.fast(0x477110, me, 0, co, n, 1, 0)
+        if g.i32(me + 0x15d + 4 * co) != held + n: raise Refused('other', 'no shares came')
+        self.private = round(had - purse()); return dict(shares=held + n, player_cash=round(purse()))
+    def buy_access(self, q):
+        g = self.g; t = next((i for i, n in g.territories().items() if n == q['territory']['name']), None)
+        if t is None: raise Refused('not-there', q['territory']['name'])
+        if g.has_access(t): raise Refused('other', 'it is ours already')
+        if not g.fast(0x426be0, g.company(), 0, t): raise Refused('rights', 'not for sale')
+        price = g.access_price(t); self.pay(price); g.buy_access(t, price); return None
+    # ----
+    def do(self, orders):
+        out = []; state = {}; line_of = {}; self.bought = {}
+        for q in orders:                       # new stations at a line's ends are built with their line
+            if q['do'] == 'lay-track':
+                ends = [tuple(e['station']['at']) for e in q['ends'] if isinstance(e, dict) and 'station' in e]
+                q['_stations'] = [o for o in orders if o['do'] == 'build-station' and 'on_track' not in o and tuple(o['station']['at']) in ends and o['order'] not in line_of]
+                for o in q['_stations']: line_of[o['order']] = q['order']
+        for q in orders:
+            if q['order'] in line_of: continue
+            for o in q.get('_stations', []): state[o['order']] = 'done'
+            n = q['order']; bad = [k for k in q.get('needs', []) if state.get(k) != 'done']
+            if bad: state[n] = 'skipped'; out.append(dict(order=n, answer='skipped')); continue
+            f = getattr(self, q['do'].replace('-', '_'), None); before = self.cash(); a = dict(order=n)
+            try:
+                if not f: raise Refused('adapter', f'{q["do"]} is not made yet')
+                landed = f(q); a['answer'] = 'done'
+                if landed: a['landed'] = landed
+            except Refused as e:
+                a.update(answer='part', why='track', landed=q['_landed']) if e.why == 'part' else a.update(answer='refused', why=e.why)
+                if e.said: a['said'] = e.said
+            stood = {o['order']: b for o, b in q.get('_done', [])}; after = self.cash()
+            for o in q.get('_stations', []):
+                if o['order'] in stood:
+                    price = self.paid[stood[o['order']]]; before -= price; state[o['order']] = 'done'
+                    out.append(dict(order=o['order'], answer='done', cost=price, cash=round(before), landed=dict(station=self.described(self.g, stood[o['order']])), date=self.date()))
+                else: state[o['order']] = 'refused'; out.append(dict(order=o['order'], answer='refused', why=a.get('why', 'other'), said='its line could not be laid, so it was left', cost=0, cash=round(before), date=self.date()))
+            if hasattr(self, 'private'): before += self.private; del self.private
+            a.update(cost=round(before - after), cash=round(after), date=self.date()); state[n] = a['answer']; out.append(a)
+        return out
+    def note(self, g):
+        words = ' / '.join((g.texts() or [[]])[-1]).replace('\n', ' ')[:300]
+        self.events.append(dict(order=0, event='question' if '?' in words else 'window', question=words, answered=1, date=self.date()))
+    def run_to(self, until):
+        g = self.g; goal = (until['year'], until['month'], until['day']); far = lambda d: (goal[0] - d[0]) * 372 + (goal[1] - d[1]) * 31 + goal[2] - d[2]
+        g.speed(5); g.drawing(False)
+        while far(g.date()) > 0:
+            left = far(g.date()); want = 5 if left > 6 else 2
+            if g.i32(g.u32(WORLD) + 0x19) != want: g.speed(want)
+            g.advance(33, 10 if left > 6 else 2, self.note)
+        g.speed(0); g.run(2)
+    def books(self, year):
+        g = self.g; c = g.company(); return dict(year=year, **{k: round(g.flt(0x42a5d0, c, 0, n, year), 2) for k, n in BOOKS.items()})
+
+def lines(path, rows):
+    with open(path, 'w') as f:
+        for r in rows: f.write(json.dumps(r) + '\n')
+
+def show(g, id, path):
+    """a picture of a building with its own window open"""
+    g.drawing(True); g.std(0x482880, 1, id); g.run(12); g.shot(path); g.drawing(False)
+
+def open_save(g, save, head=None):
+    if g.u32(WORLD) and g.i32(g.u32(WORLD)): g.menu()
+    g.start(save); g.speed(0); g.run(3)
+
+def loop(g, twin, folder, first, turns, ask):
+    """`ask` is a command with {save} {memory} {answers} in it that prints the orders; the saves lie in the game's own folder"""
+    import subprocess, shlex, time
+    saves = os.environ['SAVES']; name = os.path.basename(folder.rstrip('/')); F = lambda n, what: f'{folder}/turn-{n:03d}.{what}'; S = lambda n: f'{name}-{n:03d}.gms'
+    open_save(g, S(first)); m = Mirror(g, twin)
+    for n in range(first, first + turns):
+        t = time.time(); m.events = []; c = ask.format(save=shlex.quote(f'{saves}/{S(n)}'), memory=shlex.quote(folder + '/bot.json'), answers=f'--answers {shlex.quote(F(n - 1, "answers.jsonl"))}' if os.path.exists(F(n - 1, 'answers.jsonl')) else '')
+        r = subprocess.run(c, shell=True, capture_output=True, text=True)
+        if r.returncode: print('turn', n, 'the asking stopped:', r.stderr.strip()[:300]); return
+        open(F(n, 'orders.jsonl'), 'w').write(r.stdout); O = [json.loads(l) for l in r.stdout.splitlines() if l.strip()]; t1 = time.time()
+        was = tuple(O[0]['date'][k] for k in ('year', 'month', 'day'))
+        if g.date() != was: print('turn', n, 'another day here:', g.date(), was); return
+        A = m.do(O[1:]); t2 = time.time(); year = g.date()[0]; m.run_to(O[0]['until']); lines(F(n, 'answers.jsonl'), A + m.events); g.save(S(n + 1))
+        print(f'turn {n} {was} cash {m.cash():,.0f} expected {O[0]["expects"]["cash"]:,} | asking {t1 - t:.0f}s orders {t2 - t1:.0f}s month {time.time() - t2:.0f}s |', '; '.join(f'{q["do"]}: {a["answer"]} {a.get("why", "")} {a.get("said", "")}'.strip() for q, a in zip(O[1:], A)), '| ' + ' ; '.join(e['question'][:80] for e in m.events) if m.events else '', flush=True)
+        if g.date()[0] > year:
+            with open(folder + '/books.jsonl', 'a') as f: f.write(json.dumps(m.books(year)) + '\n')
+
+def begin(g, name, seed, save):
+    g.run(5); g.new_scenario(name, seed); g.cmd('run 20 33')
+    for _ in range(9):
+        if not g.modal(): break
+        g.key(0xd); g.cmd('run 6 33')
+    g.speed(0); g.run(3); g.save(save)
+
+if __name__ == '__main__':
+    p, d, *t = sys.argv[1].split(':'); g = RT3(int(p), d); how = sys.argv[2]; twin = RT3(int(t[0]), t[1]) if t else None
+    if twin: twin.run(5)
+    if how == 'turn':
+        save, orders, answers, after = sys.argv[3:7]; picture = sys.argv[7] if len(sys.argv) > 7 else None
+        O = [json.loads(l) for l in open(orders) if l.strip()]; head = O[0]; g.run(5); open_save(g, save); m = Mirror(g, twin)
+        if (g.co, g.date()) != (head['company']['id'], tuple(head['date'][k] for k in ('year', 'month', 'day'))): sys.exit(f'another game: company {g.co}, {g.date()}')
+        A = m.do(O[1:])
+        if picture and A:
+            at = next((a['landed'][k]['at'] for a in A if a.get('landed') for k in ('industry', 'station') if k in a['landed']), None)
+            if at: show(g, m.building(at)[0], picture)
+        year = g.date()[0]; m.run_to(head['until']); g.save(after)
+        lines(answers, A + m.events)
+        if g.date()[0] > year: print(json.dumps(m.books(year)))
+        print('now', g.date(), 'cash', round(m.cash()))
+    if how == 'start': begin(g, sys.argv[3], int(sys.argv[4]), sys.argv[5])
+    if how == 'loop': g.run(5); loop(g, twin, sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6])

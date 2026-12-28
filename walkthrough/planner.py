@@ -5,6 +5,7 @@ way that reached its town (or its joint) comes back as a list of drags with the 
 import math
 from rt3game import *
 
+NEAR = 60000
 class Planner:
     loud = False; reboot = None; hs = None
     def __init__(self, twin, stations, kinds, say=lambda *x: None): self.h, self.stations, self.kinds, self.say = twin, stations, kinds, say
@@ -75,7 +76,7 @@ class Planner:
         if goal: return (spent, drags, None) if here != start and w.same_net(here, goal) and off < 2.5 else f'joint missed by {off:.1f}'
         kind = self.kinds[self.stations[town]['size']]; before = w.cash(); r = w.station_on_track(kind, *at, reach=6)
         if not r: return f'no station, {off:.1f} short'
-        return spent + before - w.cash() + 4000 * r[2], drags, (town, r)
+        return spent + before - w.cash() + NEAR * r[2], drags, (town, r)
     def repeat(self, r, how, L):
         """the same drags without previews. Where one lands a little aside, that landing is what the plan says from then on"""
         h = self.h; h.TUNNELS = how[4]; mine = {}; drags = []; before = h.cash()
@@ -88,7 +89,7 @@ class Planner:
         if st:
             q = h.station_on_track(self.kinds[self.stations[st[0]]['size']], *self.stations[st[0]]['at'], reach=7)
             if not q: return None
-            st = (st[0], q); extra = 4000 * q[2]
+            st = (st[0], q); extra = NEAR * q[2]
         elif not h.same_net(drags[-1][3], drags[0][0]) or not self.met(drags, L): return None
         return before - h.cash() + extra, drags, st
     def met(self, drags, L):          # a line between two old places: is its last piece linked on both sides?
