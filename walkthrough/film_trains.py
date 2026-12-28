@@ -1,4 +1,4 @@
-import sys,subprocess,math; sys.path.insert(0,'/home/user/OpenRT3/walkthrough')
+import sys,subprocess,math; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__)))
 from rt3game import *
 g=RT3(7302,92); g.run(5)
 T={'Trieste':(244.9,37.9),'Venice':(182.8,18.3),'Milan':(46.9,21.5),'Bergamo':(67.6,39),'Trento':(129,70.2),'Bolzano':(141.3,99.7),'Munich':(150.5,228.7),'Innsbruck':(142.8,160.6),'Rottweil':(28.6,232.2)}

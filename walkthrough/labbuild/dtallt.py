@@ -4,7 +4,7 @@ order=None; res={}; skip=[]
 def run(names):
     try: os.remove(G+'/difftest.log')
     except OSError: pass
-    try: subprocess.run(['/home/user/OpenRT3/walkthrough/start.sh',G,'7304','94','rt3re_test.dll','--test']+(['--filter='+','.join(names)] if names else []),capture_output=True,timeout=40)
+    try: subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','start.sh'),G,'7304','94','rt3re_test.dll','--test']+(['--filter='+','.join(names)] if names else []),capture_output=True,timeout=40)
     except subprocess.TimeoutExpired: subprocess.run([os.environ['LAB']+'/stop.sh','g106t'],capture_output=True); return open(G+'/difftest.log',errors='replace').read()+'\nTIMEOUT'
     return open(G+'/difftest.log',errors='replace').read()
 all_=[]

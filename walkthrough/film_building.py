@@ -1,5 +1,5 @@
 """build.py <pickle> <out> <line:save> ... : lays the lines of a finished game again before the camera, drag by drag"""
-import sys,os,pickle,subprocess,math; sys.path.insert(0,'/home/user/OpenRT3/walkthrough')
+import sys,os,pickle,subprocess,math; sys.path.insert(0,__import__('os').path.dirname(__import__('os').path.abspath(__file__)))
 from rt3game import *
 g=RT3(7302,92); g.run(5); bt={g.text(g.get(BTYPES,i)+4):i for i in g.ids(BTYPES)} if g.u32(WORLD) else None
 todo,lines,stations,S,*_=pickle.load(open(sys.argv[1],'rb')); out=sys.argv[2]; os.makedirs(out,exist_ok=True)

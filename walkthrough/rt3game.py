@@ -21,7 +21,8 @@ class RT3(Game):
     def text(self, a, n=48): return self.read(a, n).split(b'\0')[0].decode('latin-1')
     def new_scenario(self, name, seed=1, tries=400):
         """From the main menu: picks the map as the New Scenario page does (its start year and terms) and starts it."""
-        setup = self.u32(self.u32(APP) + 0xc); self.fast(0x502220, setup, 0, f'..\\maps\\{name}.gmp', name, 1)
+        app = self.u32(APP); setup = self.u32(app + 0xc); self.w32(app + 0x6c, 1)  # the page's folder is maps; the save keeps the map's bare file name
+        self.fast(0x502220, setup, 0, f'{name}.gmp', name, 1)
         ng = self.u32(NEWGAME); self.w32(ng + 1, 3); self.seed(seed); self.fast(0x482ec0, self.u32(APP), 0, 1, 0)
     def modal(self): return ' inmodal 1' in self.cmd('info')
     def settle(self, n=4):

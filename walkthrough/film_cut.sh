@@ -1,4 +1,4 @@
-cd /home/user/walk; F=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; rm -rf cut3; mkdir -p cut3; : > cut3/list.txt; i=0
+cd "${LAB:?}"; F=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf; rm -rf cut3; mkdir -p cut3; : > cut3/list.txt; i=0
 enc="-c:v libx264 -crf 21 -r 24 -pix_fmt yuv420p"
 card(){ i=$((i+1)); o=$(printf %02d $i); printf '%s' "$2" > cut3/$o.txt; ffmpeg -nostdin -y -loglevel error -f lavfi -i color=c=0x1d1a16:s=1280x984:d=$1:r=24 -vf "drawtext=fontfile=$F:textfile=cut3/$o.txt:x=(w-tw)/2:y=(h-th)/2:fontsize=32:line_spacing=16:fontcolor=0xf0e6d0" $enc cut3/$o.mp4; echo "file '$o.mp4'" >> cut3/list.txt; }
 scene(){ i=$((i+1)); o=$(printf %02d $i); printf '%s' "$3" > cut3/$o.txt; ffmpeg -nostdin -y -loglevel error -framerate $2 -i bf/$1-%03d.jpg -vf "drawtext=fontfile=$F:textfile=cut3/$o.txt:x=(w-tw)/2:y=52:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.6:boxborderw=12" $enc cut3/$o.mp4 && echo "file '$o.mp4'" >> cut3/list.txt; }
