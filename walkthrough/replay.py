@@ -159,6 +159,7 @@ def act(i):
     left = ''; before = g.cash(); r = do(i)
     if r is True: book_order(i, 'left out' if left else 'given', left, before)
     return r
+GOAL = {'Britain': ['London', 'Edinburgh'], 'Crossing the Alps': ['Milan', 'Zurich', 'Munich', 'Venice']}.get(opt.get('--map', 'Crossing the Alps'), [])
 month_cash = []; refused = [0]       # after a refused offer the game allows none for a year
 def stops_of(i): return [s - 1000000 for s in i['v']['stops']]
 def do(i):
@@ -319,6 +320,9 @@ while g.date()[0] < until:
         # ours: a rival that is still there is bid for, also when the recording has no order left for it
         if RIVALS and tick > 45 * 30 and not any(i['kind'] == 'offer-merger' for i in todo) and any(c != g.co and g.i32(g.get(COMPANIES, c) + 0x3f) for c in g.ids(COMPANIES)):
             todo.append(dict(n=-1, tick=tick, kind='offer-merger', v={'company': 2, 'price': 0}, cash=0, after=0, more=1.3)); say(f'{g.date()} a rival is still there: an offer of ours is added')
+        # ours: all lines are ticked off, but are the goal's towns joined?
+        if GOAL and not any(i['kind'] == 'line' for i in todo) and len(g.apart(GOAL)) > 1:
+            say(f'{g.date()} STOPPED: every line of the plan is laid or left out, but the towns of the goal are not joined:', ' | '.join(' + '.join(q) for q in g.apart(GOAL))); keep(os.path.basename(out) + '-end'); sys.exit(4)
         # ours, not the bot's: after a bad year the chairman buys shares, for the shareholders may throw them out the year after
         if g.i32(g.company() + 0x34b) < -8 and g.held()[0] < 0.5 * g.held()[1] and g.can_buy_shares(1000): g.buy_shares(1000); say(f'{g.date()} guard: the chairman buys 1000 shares, now {g.held()}')
         # a line whose date has come but that cannot join yet: the next one that can join is laid in its place

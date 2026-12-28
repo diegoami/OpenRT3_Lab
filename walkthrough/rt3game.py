@@ -181,6 +181,14 @@ class RT3(Game):
     def buy_industry(self, id, price): self.fast(0x4269b0, self.company(), 0, id, float(price))
     def sell_industry(self, id, price): self.fast(0x426a10, self.company(), 0, id, float(price))
     def own(self): return sum(b[0] == self.co for b in self.each(TRACKS, 0x22e, 1).values())
+    def apart(self, towns):
+        """the goal's towns by the railway they lie on: one group if all are joined; a town without a station stands alone"""
+        at = {self.text(self.get(STATIONS, k) + 0x46b): self.u32(self.get(STATIONS, k) + 8) for k in self.ids(STATIONS)}; out = []
+        for t in towns:
+            q = next((q for q in out if t in at and q[0] in at and self.same_net(at[q[0]], at[t])), None)
+            if q: q.append(t)
+            else: out.append([t])
+        return out
     def value(self, i): return self.flt(0x424fd0, self.get(COMPANIES, i), 0, 0, 0)
     def offer(self, target, price):
         """asks the shareholders of another company: the game's own vote; True if it is ours afterwards"""
