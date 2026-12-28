@@ -10,11 +10,12 @@ The remote control calls the functions *behind* the buttons. Read in the fork's 
 | --- | --- | --- |
 | buy an industry | **nothing**, it even takes the price it is given | that the building is what was ordered and nobody's, the right to the territory, the game's price against the cash |
 | sell an industry | **nothing** | that it is ours; half of what was paid, as the button gives |
-| a station, tower or shed | money, rights, place (the button's own test) | - |
+| a station, tower or shed, an industry of its own | rights and place, **not the cash** | that the window offers it, its price at that place against the cash (the button allows $500 more) |
 | lay track | the ground, **not the cash** | the price of the line and its stations, taken from a second copy of the game, against the cash before anything is built |
 | buy a train | **nothing** | that the locomotive is on sale that day, its price (the button allows $500 more than the cash), that the stops hang together |
 | issue a bond | **nothing** | fewer than twenty, credit, that the scenario allows it; the rate is the game's |
 | repay a bond | **nothing** | the cash |
+| buy back shares | that they are free | the lot the button makes, its price and 2% against the cash |
 | dividend | **nothing** | the game's own highest |
 | shares for the player | what the player may buy, with credit on shares | the shares that are free |
 | access to a territory | **nothing** | that it is for sale, the game's price |
