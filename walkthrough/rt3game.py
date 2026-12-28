@@ -109,12 +109,13 @@ class RT3(Game):
         c = struct.unpack('<12f', self.read(self.get(TRACKS, i) + 0x14, 48)); return (c[0] + c[3] + c[6] + c[9]) / 368, (c[2] + c[5] + c[8] + c[11]) / 368
     WOOD, STONE, STEEL = 3, 1, 0
     TUNNELS, BRIDGES = 0, 2     # how readily the tool takes one: 0 never, 1 rare, 2 average, 3 common; the player sets both
+    VIEW = 150.0            # the point of view a drag is given: this high above its target, in units
     def lay(self, start, x1, y1, kind=1, radius=1.0, bridge=WOOD):
         """track from the piece `start` to a point, as one drag of the tool does; the last piece and its price, or None"""
         x0, y0 = self.center(start); a = lambda v: struct.pack('<f', v)
         m = bytearray(0x4c); m[0:4] = struct.pack('<i', self.me); m[4] = self.co; m[5] = kind; m[6:10] = struct.pack('<i', 1)
         m[0xa:0xe] = a(x0); m[0xe:0x12] = a(y0); m[0x12:0x16] = struct.pack('<i', start); m[0x16:0x1a] = a(radius)
-        m[0x1a:0x1e] = a(x1); m[0x1e:0x22] = a(y1); m[0x22:0x2e] = struct.pack('<3f', x1 * 92, 150.0, y1 * 92)
+        m[0x1a:0x1e] = a(x1); m[0x1e:0x22] = a(y1); m[0x22:0x2e] = struct.pack('<3f', x1 * 92, self.VIEW, y1 * 92)
         app = self.u32(APP); m[0x46] = self.TUNNELS; m[0x47] = self.BRIDGES; m[0x48] = bridge; m[0x49] = self.u32(app + 0x144) & 255; m[0x4a] = 0
         T = self.u32(TRACKS); self.write(T + 0x118, bytes(5)); self.write(T + 0x125, b'\xff' * 16); self.w32(T + 0x169, 0xbf800000)     # the tool let go of, or the last drag still counts
         ok = self.regs(0x46f0a0, eax=0, ecx=self.buf(bytes(m)))
