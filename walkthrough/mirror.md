@@ -22,25 +22,33 @@ The remote control calls the functions *behind* the buttons. Read in the fork's 
 
 Where it differs from a player still: a station the game refuses where it was ordered is moved to the nearest spot within two cells, and a line that cannot be laid is found out in the second copy before its stations are paid for. A player who looks at the preview can do both. The second copy is given money for these tries, the game that is played never is.
 
+## No help at all
+
+With `MIRROR_STRICT=1` a station stands exactly where it was ordered or is refused, and a line is dragged once in the game itself, after its stations are paid, each drag only if its preview costs no more than the cash.
+
+## Which original the fork was rebuilt from
+
+The fork calls it 1.06. There are two programs with the same build date, 8 September 2004, that differ in 936 places: one saves games as version 9701 or 9801, the other, patched later by players, always as 9901. **The fork agrees with the first.** Held against the second, 74 of its tests fail for that reason alone or for others beside it; against the first, 16.
+
 ## The fork's own tests in this build
 
-`labbuild/` builds the fork and its tests with clang under Linux, and runs them under Wine beside the original's functions. **743 of 861 agree, 118 do not** (2026-12-28). *Until each has its reason, a figure of this build proves nothing about the original, and the original is played instead.*
+`labbuild/` builds the fork and its tests with clang under Linux, and runs them under Wine beside the original's functions. **845 of 861 agree, 16 do not** (2026-12-28).
 
 | File | Tests | Agree |
 | --- | --- | --- |
 | test_collection.cpp | 5 | 5 |
 | test_containers.cpp | 4 | 4 |
-| test_dialog_flow.cpp | 2 | 1 |
+| test_dialog_flow.cpp | 2 | 2 |
 | test_dialog_selection.cpp | 1 | 1 |
 | test_engine.cpp | 3 | 2 |
-| test_forwarders.cpp | 9 | 8 |
+| test_forwarders.cpp | 9 | 9 |
 | test_leaves.cpp | 1 | 0 |
 | test_map_lifecycle.cpp | 2 | 2 |
-| test_misc_fakes.cpp | 11 | 10 |
+| test_misc_fakes.cpp | 11 | 11 |
 | test_network_train_sync.cpp | 1 | 1 |
 | test_os_wrappers.cpp | 4 | 4 |
 | test_ptrlist.cpp | 3 | 3 |
-| test_render.cpp | 131 | 125 |
+| test_render.cpp | 131 | 130 |
 | test_runtime_wrappers.cpp | 3 | 3 |
 | test_stream.cpp | 1 | 1 |
 | test_strings.cpp | 1 | 1 |
@@ -49,10 +57,10 @@ Where it differs from a player still: a station the game refuses where it was or
 | test_track_tool_action.cpp | 1 | 0 |
 | test_train_consist.cpp | 4 | 4 |
 | test_train_engine_swap.cpp | 1 | 0 |
-| test_train_initialization.cpp | 2 | 0 |
+| test_train_initialization.cpp | 2 | 1 |
 | test_train_loading.cpp | 1 | 1 |
-| test_train_station.cpp | 1 | 0 |
-| test_ui.cpp | 646 | 544 |
+| test_train_station.cpp | 1 | 1 |
+| test_ui.cpp | 646 | 636 |
 | test_util.cpp | 8 | 8 |
 | test_util2.cpp | 4 | 4 |
 | test_view_mode.cpp | 6 | 6 |
@@ -61,121 +69,19 @@ Those that do not agree, with the reason where it is known:
 
 | Test | Result | Reason |
 | --- | --- | --- |
-| game_HighScoresShow | FAIL | not looked into |
-| engine_UiPrimitives | not run | not run: waits for a window |
-| state_Streams | FAIL | not looked into |
-| leaves_all | HANGS | not looked into |
-| misc_FatalExit | FAIL | not looked into |
-| render_SetShaderConstants | FAIL | not looked into |
-| game_PlayerInit | FAIL | not looked into |
-| game_PackShutdown | FAIL | not looked into |
-| game_WorldYearEvents | CRASH | not looked into |
-| game_DialogSetupHelpers | HANGS | not looked into |
-| game_DialogSetupHelpers3 | CRASH | not looked into |
-| game_TrackToolBulldoze | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in, no game value was seen to have it |
-| game_TrainReplaceEngine | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in, no game value was seen to have it |
-| game_TrainAutoAddCars | FAIL | not looked into |
-| game_TrainPlaceInitialEngine | FAIL | not looked into |
-| game_TrainProcessStop | FAIL | not looked into |
-| ui_TablesAndGauges | FAIL | not looked into |
-| ui_SceneLists | CRASH | not looked into |
-| ui_ScenarioRecords | FAIL | not looked into |
-| ui_BuildingCountsTable | FAIL | not looked into |
-| ui_TrackInfoText | FAIL | not looked into |
-| ui_WidgetHandleEvent | FAIL | not looked into |
-| ui_NewspaperFill | FAIL | not looked into |
-| ui_CompanyWindowShowTab | FAIL | not looked into |
-| ui_CompanyStepAndTreeRender | FAIL | not looked into |
-| game_CameraMouseAndScroll | FAIL | not looked into |
-| rules_RuleVarGet | FAIL | not looked into |
-| sim_IndustryProduce | FAIL | not looked into |
-| ui_MenuAttach | FAIL | not looked into |
-| save_ByteStreams | CRASH | not looked into |
-| misc_CarSegmentsCashCamera | FAIL | not looked into |
-| misc_WalkTablesAndDirtyCells | FAIL | not looked into |
-| map_BlockFlagSearches | CRASH | not looked into |
-| misc_SetupDestroyMusicStart | FAIL | not looked into |
-| misc_ModelOrderLobbyTick | FAIL | not looked into |
-| misc_ShellOpenCommand | FAIL | not looked into |
-| net_SessionClose | FAIL | not looked into |
-| misc_MarkTypesSaveSetup | FAIL | not looked into |
-| net_Connect | FAIL | not looked into |
-| net_SessionOpen | FAIL | not looked into |
-| ui_EditorHousesEvent | FAIL | not looked into |
-| load_BuildingTypesAll | FAIL | not looked into |
-| ui_RulesFillEffectTypes | CRASH | not looked into |
-| save_BlockLoad | FAIL | not looked into |
-| net_Dispatch | FAIL | not looked into |
-| site_CheckPlacement | FAIL | not looked into |
-| ui_RulesDialogConstruct | CRASH | not looked into |
-| game_WorldReset | FAIL | not looked into |
-| game_TrackSmoothHeights | CRASH | not looked into |
-| game_FontHitTestAndVehicleInit | FAIL | not looked into |
-| game_VehiclesAddAndTerrainRefresh | FAIL | not looked into |
-| ui_FontMoveCaretLines | FAIL | not looked into |
-| render_TerrainInitMaps | FAIL | not looked into |
-| game_BuildingInitAndUpgrade | CRASH | not looked into |
-| game_BuildingLoad | FAIL | not looked into |
-| render_TerrainCreate | FAIL | not looked into |
-| ui_IndustryDrawProduction | FAIL | not looked into |
-| ui_EditBoxHandleEvent | FAIL | not looked into |
-| ui_DialogRunMessage | FAIL | not looked into |
-| ui_ViewCompanyHelpers | FAIL | not looked into |
-| ui_IndustryWindowRefresh | FAIL | not looked into |
-| game_EventShowText | CRASH | not looked into |
-| render_EngineResetAndInit | FAIL | not looked into |
-| render_GameWndProc | FAIL | not looked into |
-| ui_ListBoxOnMouse | FAIL | not looked into |
-| game_EngineTypesLoad | FAIL | not looked into |
-| ui_StockListDrawRow | FAIL | not looked into |
-| game_HotkeysRegisterDefaults | FAIL | not looked into |
-| game_TrackAddCatenary | FAIL | not looked into |
-| render_SceneRenderFrame | FAIL | not looked into |
-| game_TrackNetWalkLine | FAIL | not looked into |
-| game_TrackNetBuildState | FAIL | not looked into |
-| game_TrackNetShapePiece | FAIL | not looked into |
-| game_SitesSpreadAndRunFinish | FAIL | not looked into |
-| game_BuildingDialogConstruct | FAIL | not looked into |
-| game_ButtonHandleEvent | FAIL | not looked into |
-| game_EventBuildIndustries | FAIL | not looked into |
-| game_TrainsResolveClash | FAIL | not looked into |
-| game_CarStatusText | FAIL | not looked into |
-| game_EffectsDispatch | CRASH | not looked into |
-| game_EffectsRunTrigger | FAIL | not looked into |
-| game_CompanyInit | HANGS | not looked into |
-| game_CityGrow | FAIL | not looked into |
-| game_WorldCheatPrompt | CRASH | not looked into |
-| game_WorldSetupPlayers | FAIL | not looked into |
-| game_WorldOpenEventItem | FAIL | not looked into |
-| game_EventPanelFoundCompany | CRASH | not looked into |
-| game_CompanyWindowDraw | CRASH | not looked into |
-| game_WorldPrepareTestGame | CRASH | not looked into |
-| game_TrackNetBuildLine | FAIL | not looked into |
-| game_TrackNetExtendTo | FAIL | not looked into |
-| game_TrackMsgApply | FAIL | not looked into |
-| game_TrackToolResume | FAIL | not looked into |
-| game_NetRunFrameMessages | FAIL | not looked into |
-| game_WorldSaveGame | FAIL | not looked into |
-| game_NetMsgTrackBuildRequest | FAIL | not looked into |
-| game_AICompanyAndPlayerTurn | FAIL | not looked into |
-| game_TypesRefreshAndCarSetPiece | FAIL | not looked into |
-| game_WorldFrame | FAIL | not looked into |
-| game_WorldLoadGame | FAIL | not looked into |
-| game_AppRunAndWinMain | FAIL | not looked into |
-| game_TrackToolHandleEvent | FAIL | not looked into |
-| game_SmallCallbacksB440 | FAIL | not looked into |
-| game_SmallCallbacksb441 | FAIL | not looked into |
-| game_SmallCallbacksb447 | FAIL | not looked into |
-| game_SmallCallbacksb449 | FAIL | not looked into |
-| game_SmallCallbacksb453 | FAIL | not looked into |
-| game_SmallCallbacksb454 | FAIL | not looked into |
-| game_SmallCallbacksb456 | FAIL | not looked into |
-| game_SmallCallbacksb461 | FAIL | not looked into |
-| game_SmallCallbacksb465 | FAIL | not looked into |
-| game_SmallCallbacksb472 | FAIL | not looked into |
-| game_SmallCallbacksb478 | FAIL | not looked into |
-| game_SmallCallbacksb481 | FAIL | not looked into |
-| game_SmallCallbacksb483 | FAIL | not looked into |
-| game_SmallCallbacksb485 | FAIL | not looked into |
-| game_SmallCallbacksb497 | FAIL | not looked into |
-| game_SmallCallbacksb500 | FAIL | not looked into |
+| engine_UiPrimitives | no answer | gives no answer here |
+| leaves_all | HANGS | gives no answer here |
+| render_SetShaderConstants | FAIL | not known yet |
+| game_TrackToolBulldoze | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in |
+| game_TrainReplaceEngine | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in |
+| game_TrainPlaceInitialEngine | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in |
+| rules_RuleVarGet | FAIL | numbers beyond 16 million: the original rounds the sum to single precision; seen in the first case only, the others not looked at |
+| sim_IndustryProduce | FAIL | not known yet |
+| save_ByteStreams | CRASH | not known yet |
+| map_BlockFlagSearches | CRASH | not known yet |
+| game_SmallCallbacksb449 | FAIL | not known yet |
+| game_SmallCallbacksb456 | FAIL | not known yet |
+| game_SmallCallbacksb461 | FAIL | not known yet |
+| game_SmallCallbacksb481 | FAIL | not known yet |
+| game_SmallCallbacksb483 | FAIL | not known yet |
+| game_SmallCallbacksb500 | FAIL | not known yet |

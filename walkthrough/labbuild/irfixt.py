@@ -1,5 +1,5 @@
 """irfix.py: hides the callee of every call whose calling convention is not the function's own, which the optimiser would take for 'never reached'"""
-import os, re,glob
+import os,re,glob
 nm=r'@(?:"([^"]+)"|([\w.$@?]+))'; CC={}; F=glob.glob(os.environ['LAB']+'/ort3/out/irt/*.ll'); n=0; asmcalls=0
 for f in F:
     for l in open(f,errors='surrogateescape'):
@@ -9,6 +9,8 @@ for f in F:
 for f in F:
     out=[]; fences=0
     for l in open(f,errors='surrogateescape'):
+        if l.startswith('define dso_local '): l=l.replace('define dso_local ','define ',1)          # may be replaced by another at run time: nothing of its inside is to be assumed at a call
+        if l.startswith('!llvm.module.flags = !{'): l=l.replace('!{','!{!9999990, ',1); out.append('!9999990 = !{i32 1, !"SemanticInterposition", i32 1}\n')
         m=re.search(r'\b(?:call|invoke) (.*?)('+nm+r')\(',l) if '@' in l and ('call' in l or 'invoke' in l) else None
         if m:
             t=m[3] or m[4]; c=(re.search(r'x86_\w+',m[1]) or [''])[0]
