@@ -28,11 +28,28 @@ With `MIRROR_STRICT=1` a station stands exactly where it was ordered or is refus
 
 ## Which original the fork was rebuilt from
 
-The fork calls it 1.06. There are two programs with the same build date, 8 September 2004, that differ in 936 places: one saves games as version 9701 or 9801, the other, patched later by players, always as 9901. **The fork agrees with the first.** Held against the second, 74 of its tests fail for that reason alone or for others beside it; against the first, 16.
+The fork calls it 1.06. There are two programs with the same build date, 8 September 2004, that differ in 936 places: one saves games as version 9701 or 9801, the other, patched later by players, always as 9901. **The fork agrees with the first.** Held against the second, 74 of its tests fail for that reason alone or for others beside it; against the first, 12.
+
+## The fork beside the original, with a whole railway in it
+
+The same 60 months of orders (South East USA, 1835 to 1839: two lines, trains, farms), given once more to the fork and once more to the original 1.05, each held against the first game's cash:
+
+| After month | The fork | The original again |
+| --- | --- | --- |
+| 1 to 10 | $0 each month | $0 each month |
+| 11 | $21 | $21 |
+| 12 | $0 | $0 |
+| 15 | $10 | $11 |
+| 24 | $979 | -$38 |
+| 36 | $9,568 | -$75,701 |
+| 48 | $174,373 | $2,195 |
+| 60 | -$62,335 | -$127,259 |
+
+The original parts from itself as far as the fork parts from it. One game each: it shows no difference, it does not prove that there is none.
 
 ## The fork's own tests in this build
 
-`labbuild/` builds the fork and its tests with clang under Linux, and runs them under Wine beside the original's functions. **845 of 861 agree, 16 do not** (2026-12-28).
+`labbuild/` builds the fork and its tests with clang under Linux, and runs them under Wine beside the original's functions. **849 of 861 agree, 12 do not** (2026-12-28).
 
 | File | Tests | Agree |
 | --- | --- | --- |
@@ -60,28 +77,22 @@ The fork calls it 1.06. There are two programs with the same build date, 8 Septe
 | test_train_initialization.cpp | 2 | 1 |
 | test_train_loading.cpp | 1 | 1 |
 | test_train_station.cpp | 1 | 1 |
-| test_ui.cpp | 646 | 636 |
+| test_ui.cpp | 646 | 640 |
 | test_util.cpp | 8 | 8 |
 | test_util2.cpp | 4 | 4 |
 | test_view_mode.cpp | 6 | 6 |
 
-Those that do not agree, with the reason where it is known:
-
-| Test | Result | Reason |
+| Does not agree | Result | Reason |
 | --- | --- | --- |
-| engine_UiPrimitives | no answer | gives no answer here |
-| leaves_all | HANGS | gives no answer here |
-| render_SetShaderConstants | FAIL | not known yet |
-| game_TrackToolBulldoze | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in |
-| game_TrainReplaceEngine | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in |
-| game_TrainPlaceInitialEngine | FAIL | one marker bit of a number that is no number (0x7f8… becomes 0x7fc…), copied over the x87; the test puts such numbers in |
-| rules_RuleVarGet | FAIL | numbers beyond 16 million: the original rounds the sum to single precision; seen in the first case only, the others not looked at |
-| sim_IndustryProduce | FAIL | not known yet |
-| save_ByteStreams | CRASH | not known yet |
-| map_BlockFlagSearches | CRASH | not known yet |
-| game_SmallCallbacksb449 | FAIL | not known yet |
-| game_SmallCallbacksb456 | FAIL | not known yet |
-| game_SmallCallbacksb461 | FAIL | not known yet |
-| game_SmallCallbacksb481 | FAIL | not known yet |
-| game_SmallCallbacksb483 | FAIL | not known yet |
-| game_SmallCallbacksb500 | FAIL | not known yet |
+| engine_UiPrimitives | no answer | **open**: gives no answer here (drawing) |
+| leaves_all | HANGS | **open**: gives no answer here. It goes through many small functions at once |
+| render_SetShaderConstants | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
+| game_TrackToolBulldoze | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
+| game_TrainReplaceEngine | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
+| game_TrainPlaceInitialEngine | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
+| save_ByteStreams | CRASH | asks whether the processor knows an old AMD instruction; it does not here, and the fault is not caught |
+| render_TerrainRefreshWaterFlow | FAIL | **open**: which way the water seems to flow; it agreed one build earlier |
+| game_SmallCallbacksb449 | FAIL | **open**: a message of games between several people (upgrading trains) |
+| game_SmallCallbacksb461 | FAIL | a narrow number handed over in a wide slot: the upper half differs, the function called reads the lower alone |
+| game_SmallCallbacksb481 | FAIL | a narrow number handed over in a wide slot: the upper half differs, the function called reads the lower alone |
+| game_SmallCallbacksb500 | FAIL | a narrow number handed over in a wide slot: the upper half differs, the function called reads the lower alone |

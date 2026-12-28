@@ -7,7 +7,7 @@ from rt3game import *
 
 NEAR = 60000
 class Planner:
-    loud = False; reboot = None; hs = None
+    save = 'plan.gms'; loud = False; reboot = None; hs = None
     def __init__(self, twin, stations, kinds, say=lambda *x: None): self.h, self.stations, self.kinds, self.say = twin, stations, kinds, say
     def load(self, year):
         h = self.h; self.year = year
@@ -16,7 +16,7 @@ class Planner:
         except (Fault, OSError, EOFError):        # the second game has broken down: a fresh one
             if not self.reboot: raise
             self.say('      (the second game is started anew)'); self.reboot(h)
-        h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start('plan.gms'); h._wet = None; h.speed(0); h.drawing(False); h.advance(33, 1)
+        h.write(h.u32(NEWGAME) + 0x77, struct.pack('<H', year)); h.start(self.save); h._wet = None; h.speed(0); h.drawing(False); h.advance(33, 1)
         h.book(0xd, 2e7)
     def starts(self, w, c, p, reach=12, most=8):
         P = w.pieces(); plain = {i for i, b in w.each(TRACKS, 0x226, 4).items() if b == bytes(4)}

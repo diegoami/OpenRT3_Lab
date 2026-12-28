@@ -26,7 +26,7 @@ class Refused(Exception):
 class Mirror:
     STRICT = bool(os.environ.get('MIRROR_STRICT'))      # no help at all: a station stands where it was ordered or is refused, a line is dragged once, after its stations are paid
     STYLE = 'ClpbrdStation'
-    def __init__(self, g, twin=None, say=lambda *x: print(*x, flush=True)): self.g, self.twin, self.say = g, twin, say; self.events = []; self.at_station = {}; self.paid = {}; self.bought = {}
+    def __init__(self, g, twin=None, say=lambda *x: print(*x, flush=True)): self.g, self.twin, self.say = g, twin, say; self.events = []; self.at_station = {}; self.paid = {}; self.bought = {}; self.own = f'mirror-{g.s.getpeername()[1]}'      # the names of its working saves: several games may share the folder
     # ---- what the buttons look at
     def cash(self): return self.g.flt(0x42a5d0, self.g.company(), 0, 0xd, 0x2329)          # the live value the buttons read
     def pay(self, price):
@@ -134,7 +134,7 @@ class Mirror:
         why = []; best = None
         # as they are first; then with fewer points, and with room for the last bend before each station
         for off, room in ((0.15, 1.5), (0.4, 1.5), (0.8, 1.5), (0.4, 5), (0.8, 5), (1.5, 5), (0.8, 9), (1.5, 9), (2.5, 9), (2.5, 14)):
-            self.twin_at('mirror-both.gms'); P = h.pieces(); node = lambda n: h.u32(h.get(STATIONS, n) + 8)
+            self.twin_at(self.own + '-both.gms'); P = h.pieces(); node = lambda n: h.u32(h.get(STATIONS, n) + 8)
             def ends(n):
                 if isinstance(n, int): return [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and min(q[2][:2]) == -1] or [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and q[2][2] == -1]
                 return sorted((i for i, q in P.items() if -1 in q[2]), key=lambda i: math.dist(P[i][:2], n))[:1]        # a place on our line: the nearest piece that takes a branch
@@ -178,12 +178,12 @@ class Mirror:
         """one line with the stations at its ends, if they are to be built: looked at in the second game, then done here"""
         if self.STRICT: return self.drag_once(q)
         if not self.twin: raise Refused('adapter', 'no second game to look at the drags')
-        g, h = self.g, self.twin; pts = [(x / CELL, y / CELL) for x, y in q['points']]; new = q['_stations']; g.save('mirror-0.gms'); E = q['ends']
+        g, h = self.g, self.twin; pts = [(x / CELL, y / CELL) for x, y in q['points']]; new = q['_stations']; g.save(self.own + '-0.gms'); E = q['ends']
         if any(e == 'free' or not ('station' in e or 'track' in e) for e in E): raise Refused('track', 'only between stations and our own line so far')
         on_line = [i for i, e in enumerate(E) if 'track' in e]; place = lambda e: tuple(v / CELL for v in e['track'])
         key = [tuple(e['station']['at']) if 'station' in e else ('track',) + tuple(e['track']) for e in E]; order = {tuple(o['station']['at']): o for o in new}; old = {k: self.find_station(e['station']) for k, e in zip(key, E) if k not in order and 'station' in e}
         def ready(which, name):
-            self.twin_at('mirror-0.gms'); S = {}
+            self.twin_at(self.own + '-0.gms'); S = {}
             for i, k in enumerate(key):
                 if i in on_line: S[i] = place(E[i]); continue
                 b = old.get(k) or (self.station(h, order[k]) if i in which else None)
@@ -191,24 +191,25 @@ class Mirror:
                     if not b: return None
                     S[i] = h.station_id(b)
             h.save(name); return S
-        plan = None; both = ready((0, 1), 'mirror-both.gms')
+        plan = None; both = ready((0, 1), self.own + '-both.gms')
         if not both: self.say('   the stations are not both accepted where they were ordered')
         if both:
             r = self.as_ordered(h, pts, both[0], both[1], q['cost'])
             if isinstance(r, str): self.say('   as ordered:', r)
             else: plan = r; places = (0, 1)
-        L = dict(ends=[('station', 0), ('station', 1)], points=pts, track=q['cost'], own=True); year = g.date()[0]
+        L = dict(ends=[('at', place(E[i])) if i in on_line else ('station', i) for i in (0, 1)], points=pts, track=q['cost'], own=True); year = g.date()[0]
         st = [dict(k=i, at=tuple(v / CELL for v in k[-2:]), heading=order.get(k, {}).get('heading', 0.0), size=order.get(k, {}).get('size', 'small')) for i, k in enumerate(key)]
         for which in ((0, 1), (0,), (1,)):
-            if plan or on_line: break
+            if plan or on_line and len(which) == 1: break
             if len(which) == 1 and key[1 - which[0]] not in order: continue
-            S = ready(which, 'plan.gms')
+            S = ready(which, self.own + '-plan.gms')
             if S is None: continue
-            pl = Planner(h, st, {s: self.kind(s) for s in ('small', 'medium', 'large')}, self.say); planner.NEAR = 4000; r = self.in_time(pl, L, S, year)
+            S = {i: v for i, v in S.items() if i not in on_line}
+            pl = Planner(h, st, {s: self.kind(s) for s in ('small', 'medium', 'large')}, self.say); pl.save = self.own + '-plan.gms'; planner.NEAR = 4000; r = self.in_time(pl, L, S, year)
             if r: plan = r; places = which
         if not plan: raise Refused('track', 'no way found')
         # the price as a whole, before anything stands
-        need = plan[0] + sum(self.building_price(self.kind(o['size']), *self.spot(o)) for o in new); self.pay(need)
+        need = plan[0] + sum(self.building_price(self.kind(order[key[i]]['size']), *self.spot(order[key[i]])) for i in places if key[i] in order); self.pay(need)      # (a station put on the track's end is in the plan's price already)
         done = []; before = self.cash()
         for i in places:
             if key[i] in order:
@@ -346,6 +347,7 @@ class Mirror:
                 for o in q['_stations']: line_of[o['order']] = q['order']
         for q in orders:
             if q['order'] in line_of: continue
+            if 'date' in q: self.run_to(q['date'])          # the orders are thought out for the first of the month, when what the month brings is paid
             for o in q.get('_stations', []): state[o['order']] = 'done'
             n = q['order']; bad = [k for k in q.get('needs', []) if state.get(k) != 'done']
             if bad: state[n] = 'skipped'; out.append(dict(order=n, answer='skipped')); continue
@@ -370,7 +372,9 @@ class Mirror:
         words = ' / '.join((g.texts() or [[]])[-1]).replace('\n', ' ')[:300]
         self.events.append(dict(order=0, event='question' if '?' in words else 'window', question=words, answered=1, date=self.date()))
     def run_to(self, until):
-        g = self.g; goal = (until['year'], until['month'], until['day']); far = lambda d: (goal[0] - d[0]) * 372 + (goal[1] - d[1]) * 31 + goal[2] - d[2]
+        g = self.g; goal = (until['year'], until['month'], until['day'])
+        if tuple(g.date()) >= goal: return
+        far = lambda d: (goal[0] - d[0]) * 372 + (goal[1] - d[1]) * 31 + goal[2] - d[2]
         g.speed(5); g.drawing(False)
         while far(g.date()) > 0:
             left = far(g.date()); want = 5 if left > 6 else 2

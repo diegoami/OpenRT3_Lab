@@ -8,7 +8,7 @@ What clang does otherwise, and what the build does about it (all between the com
 
 1. A call written with another calling convention than the function has is "never reached" for clang, and everything after it is cut away. `irfix.py` hides the callee (38 places).
 2. In a piece of machine code with a call clang does not know which registers the call uses. `irfix.py` says so (264 places).
-3. `(float)((double)a + b)` is made an addition without rounding on the x87. `irfix.py` puts a fence at every rounding, and `-ffp-eval-method=double` reckons as Microsoft's compiler does.
+3. A whole number made a `float` is not rounded either, and `(float)((double)a + b)` is made an addition without rounding on the x87. `irfix.py` puts a fence at every rounding, and `-ffp-eval-method=double` reckons as Microsoft's compiler does.
 4. clang looks into a called function: it drops a value the function does not read, and assumes what it will answer. Where a function may be replaced at run time, as here, that is wrong. `irfix.py` marks every function as replaceable (43 tests).
 5. A text that ends in "%%" is read one byte past its zero, as in the original. The texts need zeros behind them.
 

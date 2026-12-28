@@ -23,6 +23,8 @@ for f in F:
                 if '={eax}' in have or '=A' in have: add=add.replace(',~{eax}','')
                 if '=A' in have or '={edx}' in have: add=add.replace(',~{edx}','')
                 asmcalls+=1; early=have.replace('={eax}','=&{eax}').replace('=A','=&A'); l=l[:m.start(2)]+early+(add if have else add[1:])+l[m.end(2):]
+        m=re.match(r'(\s*%\S+ = )([su]itofp (?:nneg )?i\d+ \S+) to float(.*)$',l)
+        if m: fences+=1; out.append(f'  %wide{fences} = {m[2]} to double\n  %fence{fences} = call double @llvm.arithmetic.fence.f64(double %wide{fences})\n'); l=f'{m[1]}fptrunc double %fence{fences} to float{m[3]}\n'; out.append(l); continue
         m=re.match(r'(\s*%\S+ = fptrunc )double (%\S+) to float(.*)$',l)
         if m: fences+=1; out.append(f'  %fence{fences} = call double @llvm.arithmetic.fence.f64(double {m[2]})\n'); l=f'{m[1]}double %fence{fences} to float{m[3]}\n'
         out.append(l)

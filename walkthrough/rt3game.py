@@ -350,9 +350,12 @@ class RT3(Game):
     def drawing(self, on):
         """off: the game computes and does not paint, many times faster"""
         a = 0x482160
-        if self._redraw is None: self._redraw = self.read(a, 1)
-        if self._redraw == b'\xc3': self._redraw = b'\x56'          # another program had switched it off
-        self.write(a, self._redraw if on else b'\xc3')
+        if self._redraw is None:
+            b = self.read(a, 5)
+            if b[0] == 0xe9: a = (a + 5 + struct.unpack('<i', b[1:])[0]) & 0xffffffff; b = self.read(a, 1)      # OpenRT3 has its own function in place of the game's
+            elif b[0] == 0xc3: b = b'\x56'           # another program had switched it off
+            self._redraw = (a, b[:1])
+        a, b = self._redraw; self.write(a, b if on else b'\xc3')
     def picture(self, path):
         """a picture, also while the game does not paint"""
         off = self._redraw is not None and self.read(0x482160, 1) == b'\xc3'
