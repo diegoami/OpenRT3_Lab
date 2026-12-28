@@ -160,6 +160,11 @@ def act(i):
     if r is True: book_order(i, 'left out' if left else 'given', left, before)
     return r
 GOAL = {'Britain': ['London', 'Edinburgh'], 'Crossing the Alps': ['Milan', 'Zurich', 'Munich', 'Venice']}.get(opt.get('--map', 'Crossing the Alps'), [])
+waits_for = set()
+def joined(ks):
+    ok = g.hang_together([S[k] for k in sorted(set(ks))]); q = tuple(sorted(set(ks)))
+    if not ok and q not in waits_for: waits_for.add(q); say(f'{g.date()} no railway joins', ' and '.join(g.text(g.get(STATIONS, S[k]) + 0x46b) for k in q), 'yet: no train is sent there')
+    return ok
 month_cash = []; refused = [0]       # after a refused offer the game allows none for a year
 def stops_of(i): return [s - 1000000 for s in i['v']['stops']]
 def do(i):
@@ -223,6 +228,7 @@ def do(i):
         if i['train'] in gone: left = 'its train was retired before'; return True
         s = sched[i['train']][0]
         if not all(x in S for x in stops_of(s)): return None
+        if not joined(stops_of(s)): return None          # no railway leads there yet: the train waits, its money stays
     if k in ('assign-schedule', 'retire-train', 'choose-cargo'):
         if k == 'assign-schedule' and i is sched[v['train']][0]: return True
         if v['train'] in T and not g.valid(T[v['train']], TRAINS): say('   train', v['train'], 'is gone'); del T[v['train']]; gone.add(v['train'])
@@ -231,6 +237,7 @@ def do(i):
             if k == 'assign-schedule' and v['train'] not in gone: return None
             left = 'its train is not there'; return True
         if k == 'assign-schedule' and not all(x in S for x in stops_of(i)): return None
+        if k == 'assign-schedule' and not joined(stops_of(i)): return None          # it keeps the stops it has
     if k == 'build-service' and (g.own() == 0 or net_piece(i['at'], 6) is None): return None
     if price(i) > g.cash(): return False if k != 'buy-train' else None
     if k == 'buy-industry':

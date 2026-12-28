@@ -182,6 +182,15 @@ class RT3(Game):
     def buy_industry(self, id, price): self.fast(0x4269b0, self.company(), 0, id, float(price))
     def sell_industry(self, id, price): self.fast(0x426a10, self.company(), 0, id, float(price))
     def own(self): return sum(b[0] == self.co for b in self.each(TRACKS, 0x22e, 1).values())
+    def hang_together(self, stations):
+        """True if one railway leads to all of these stations of ours"""
+        at = [self.u32(self.get(STATIONS, k) + 8) for k in stations if self.valid(k, STATIONS)]
+        return len(at) == len(stations) and all(self.valid(n, TRACKS) for n in at) and all(self.same_net(at[0], n) for n in at[1:])
+    def stops_of(self, train):
+        o = self.get(TRAINS, train); n = self.i32(o + 4); q = self.u32(o); return [struct.unpack('<H', self.read(q + 0x33 * j + 0x29, 2))[0] for j in range(n)]
+    def stray(self):
+        """our trains whose stops do not hang together: number -> stops"""
+        return {t: v for t in self.ids(TRAINS) for v in [self.stops_of(t)] if v and not self.hang_together(sorted(set(v)))}
     def apart(self, towns):
         """the goal's towns by the railway they lie on: one group if all are joined; a town without a station stands alone"""
         at = {self.text(self.get(STATIONS, k) + 0x46b): self.u32(self.get(STATIONS, k) + 8) for k in self.ids(STATIONS)}; out = []
