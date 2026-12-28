@@ -115,7 +115,9 @@ class Mirror:
         # as they are first; then with fewer points, and with room for the last bend before each station
         for off, room in ((0.15, 1.5), (0.4, 1.5), (0.8, 1.5), (0.4, 5), (0.8, 5), (1.5, 5), (0.8, 9), (1.5, 9), (2.5, 9), (2.5, 14)):
             self.twin_at('mirror-both.gms'); P = h.pieces(); node = lambda n: h.u32(h.get(STATIONS, n) + 8)
-            ends = lambda n: [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and min(q[2][:2]) == -1]
+            def ends(n):
+                if isinstance(n, int): return [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and min(q[2][:2]) == -1] or [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and q[2][2] == -1]
+                return sorted((i for i, q in P.items() if -1 in q[2]), key=lambda i: math.dist(P[i][:2], n))[:1]        # a place on our line: the nearest piece that takes a branch
             start = min(ends(a), key=lambda i: math.dist(P[i][:2], pts[0])); goal = min(ends(b), key=lambda i: math.dist(P[i][:2], pts[-1])); end = h.center(goal)[:2]; begin = h.center(start)[:2]
             way = [q for q in self.corners(pts, off)[1:-1] if math.dist(q, begin) > room and math.dist(q, end) > room] + [end]; here = start; drags = []; before = h.cash(); missed = 0
             for x, y in way:
@@ -128,15 +130,22 @@ class Mirror:
             if not best or price < best[0]: best = (price, drags, None, ('as ordered', off, room, missed, 0))
             if price <= worth * 1.1 + 10000: break
         return best if best and best[0] <= worth * 1.35 + 20000 else '; '.join(why) + (f'; {best[0]:,.0f}' if best else '')
+    def joined(self, stations, places):
+        g = self.g
+        if not places: return g.hang_together(stations)
+        P = g.pieces(); near = min(P, key=lambda i: math.dist(P[i][:2], places[0])); return g.same_net(g.u32(g.get(STATIONS, stations[0]) + 8), near)
     def lay_track(self, q):
         """one line with the stations at its ends, if they are to be built: looked at in the second game, then done here"""
         if not self.twin: raise Refused('adapter', 'no second game to look at the drags')
         g, h = self.g, self.twin; pts = [(x / CELL, y / CELL) for x, y in q['points']]; new = q['_stations']; g.save('mirror-0.gms'); E = q['ends']
-        if any(e == 'free' or 'station' not in e for e in E): raise Refused('adapter', 'only from station to station so far')
-        key = [tuple(e['station']['at']) for e in E]; order = {tuple(o['station']['at']): o for o in new}; old = {k: self.find_station(e['station']) for k, e in zip(key, E) if k not in order}
+        if any(e == 'free' or not ('station' in e or 'track' in e) for e in E): raise Refused('adapter', 'only between stations and our own line so far')
+        on_line = [i for i, e in enumerate(E) if 'track' in e]; place = lambda e: tuple(v / CELL for v in e['track'])
+        if len(on_line) == 2: raise Refused('adapter', 'from line to line is not made yet')
+        key = [tuple(e['station']['at']) if 'station' in e else ('track',) + tuple(e['track']) for e in E]; order = {tuple(o['station']['at']): o for o in new}; old = {k: self.find_station(e['station']) for k, e in zip(key, E) if k not in order and 'station' in e}
         def ready(which, name):
             self.twin_at('mirror-0.gms'); S = {}
             for i, k in enumerate(key):
+                if i in on_line: S[i] = place(E[i]); continue
                 b = old.get(k) or (self.station(h, order[k]) if i in which else None)
                 if k in old or i in which:
                     if not b: return None
@@ -149,9 +158,9 @@ class Mirror:
             if isinstance(r, str): self.say('   as ordered:', r)
             else: plan = r; places = (0, 1)
         L = dict(ends=[('station', 0), ('station', 1)], points=pts, track=q['cost'], own=True); year = g.date()[0]
-        st = [dict(k=i, at=tuple(v / CELL for v in k), heading=order.get(k, {}).get('heading', 0.0), size=order.get(k, {}).get('size', 'small')) for i, k in enumerate(key)]
+        st = [dict(k=i, at=tuple(v / CELL for v in k[-2:]), heading=order.get(k, {}).get('heading', 0.0), size=order.get(k, {}).get('size', 'small')) for i, k in enumerate(key)]
         for which in ((0, 1), (0,), (1,)):
-            if plan: break
+            if plan or on_line: break
             if len(which) == 1 and key[1 - which[0]] not in order: continue
             S = ready(which, 'plan.gms')
             if S is None: continue
@@ -179,7 +188,7 @@ class Mirror:
                 o = order[key[i]]; c = self.cash(); r = g.station_on_track(self.kind(o['size']), *st[i]['at'], reach=7)
                 if not r: said = f'no place for the station of order {o["order"]} on the track'
                 else: self.at_station[key[i]] = r[0]; done.append((o, r[0])); self.paid[r[0]] = round(c - self.cash())
-        q['_done'] = done; joined = not said and g.hang_together([g.station_id(self.at_station[k] if k in self.at_station else old[k]) for k in key])
+        q['_done'] = done; joined = not said and self.joined([g.station_id(self.at_station[k] if k in self.at_station else old[k]) for i, k in enumerate(key) if i not in on_line], [place(E[i]) for i in on_line])
         way = [list(round(v * CELL, 1) for v in d[4]) for d in plan[1]]; self.say(f'   the line by {plan[3]}: {laid:,.0f} here, {q["cost"]:,} there, joined {joined}')
         q['_landed'] = dict(points=way, pieces=g.own(), how=str(plan[3][0]), track_cost=round(laid))
         if said and not laid: raise Refused('money' if 'costs' in said or 'cash' in said else 'track', said)
@@ -213,7 +222,7 @@ class Mirror:
     def takes(self, t, at, what):
         """sets what a train loads at one stop, or at all (None), in the field that the stop's list of cargoes sets"""
         g = self.g; o = g.get(TRAINS, t); first, n = g.u32(o), g.i32(o + 4); want = at and g.station_id(self.find_station(at)); hit = 0
-        if isinstance(what, str): code = dict(any=900, express=901, goods=902)[what]
+        if isinstance(what, str): code = dict(any=900, goods=901, express=902)[what]
         else:
             if len(what) != 1: raise Refused('adapter', 'several cargoes for one stop are not made yet')
             code = next((i for i in g.ids(self.CARGOES) if g.text(g.get(self.CARGOES, i) + 4) == what[0]), None)

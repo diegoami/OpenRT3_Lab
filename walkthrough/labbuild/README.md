@@ -11,3 +11,6 @@ What clang does otherwise, and what the build does about it (all between the com
 4. A text that ends in "%%" is read one byte past its zero, as in the original. The texts need zeros behind them.
 
 `lk.sh` builds the DLL, `lkt.sh` the fork's tests, `dtallt.py` runs them one small lot after the other, `dt2.sh` one of them, `sym.py` names an address of the DLL.
+
+For the tests: clang has no `__try` for functions with machine code in them on this target. `trap.h` and `test_aa_trap.cpp` stand in for it (`lab/trap.h` and `tests/` in the copy; `__try` and `__except` are renamed `LAB_TRY` and `LAB_EXCEPT` there).
+The texts built into the program are to be dumped with **no language file loaded**: there are 142 in English, all others come from the language file. The result of the tests is in `../mirror.md`.
