@@ -133,33 +133,39 @@ class Mirror:
         """the bot's own points, dragged one after another from station a's track to station b's; (price, drags) or a word"""
         why = []; best = None
         # as they are first; then with fewer points, and with room for the last bend before each station
-        for off, room in ((0.15, 1.5), (0.4, 1.5), (0.8, 1.5), (0.4, 5), (0.8, 5), (1.5, 5), (0.8, 9), (1.5, 9), (2.5, 9), (2.5, 14)):
+        there_and_back = [(off, room, back) for off, room in ((0.15, 1.5), (0.4, 1.5), (0.8, 1.5), (0.4, 5), (0.8, 5), (1.5, 5), (0.8, 9), (1.5, 9), (2.5, 9), (2.5, 14)) for back in ((False, True) if b else (False,))]
+        there_and_back.sort(key=lambda v: v[2] and v[0] > 0.15); pts0, a0, b0 = pts, a, b                # from the other end as well: a drag that cannot leave a line may yet run into it
+        for off, room, back in there_and_back:
+            pts, a, b = (pts0[::-1], b0, a0) if back else (pts0, a0, b0)
             self.twin_at(self.own + '-both.gms'); P = h.pieces(); node = lambda n: h.u32(h.get(STATIONS, n) + 8)
             def ends(n):
                 if isinstance(n, int): return [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and min(q[2][:2]) == -1] or [i for i, q in P.items() if math.dist(q[:2], P[node(n)][:2]) < 4 and q[2][2] == -1]
                 return sorted((i for i, q in P.items() if -1 in q[2]), key=lambda i: math.dist(P[i][:2], n))[:1]        # a place on our line: the nearest piece that takes a branch
-            start = min(ends(a), key=lambda i: math.dist(P[i][:2], pts[0])); goal = min(ends(b), key=lambda i: math.dist(P[i][:2], pts[-1])); end = h.center(goal)[:2]; begin = h.center(start)[:2]
+            start = min(ends(a), key=lambda i: math.dist(P[i][:2], pts[0])); goal = b and min(ends(b), key=lambda i: math.dist(P[i][:2], pts[-1])); end = h.center(goal)[:2] if goal else pts[-1]; begin = h.center(start)[:2]
+            there = lambda here: h.same_net(start, goal) if goal else math.dist(h.center(here), end) < 1.5          # a line to a free end is there when it comes to its last point
             way = [q for q in self.corners(pts, off)[1:-1] if math.dist(q, begin) > room and math.dist(q, end) > room] + [end]; here = start; drags = []; before = h.cash(); missed = 0
             for x, y in way:
                 if here != start and (x, y) != end and math.dist((x, y), h.center(here)) < 1.0: continue
                 r = h.lay(here, x, y)
-                if not r or r[0] in (here, goal) and not h.same_net(start, goal): missed += 1; drags.append((here, x, y, None, None)); continue       # refused: on to the next point; kept, for a refused drag turns the end of the track a little
+                if not r or r[0] in (here, goal) and not (goal and h.same_net(start, goal)): missed += 1; drags.append((here, x, y, None, None)); continue       # refused: on to the next point; kept, for a refused drag turns the end of the track a little
                 drags.append((here, x, y, r[0], h.center(r[0]))); here = r[0]
             price = before - h.cash()
-            if not any(d[3] for d in drags) or not h.same_net(start, goal): why.append(f'{off}/{room}: {math.dist(h.center(here), end):.1f} cells short'); continue
-            if not best or price < best[0]: best = (price, drags, None, ('as ordered', off, room, missed, 0))
+            if not any(d[3] for d in drags) or not there(here): why.append(f'{off}/{room}{" back" if back else ""}: {math.dist(h.center(here), end):.1f} cells short'); continue
+            if not best or price < best[0]: best = (price, drags, None, ('as ordered' + (' from the other end' if back else ''), off, room, missed, 0))
             if price <= worth * 1.1 + 10000: break
         return best if best and best[0] <= worth * 1.35 + 20000 else '; '.join(why) + (f'; {best[0]:,.0f}' if best else '')
     def drag_once(self, q):
         """the ordered points dragged one after another in the game itself, each drag only if its preview costs no more than the cash"""
         g = self.g; pts = [(x / CELL, y / CELL) for x, y in q['points']]; P = g.pieces(); fits = []
+        if q['ends'][0] == 'free': q['ends'] = q['ends'][::-1]; pts = pts[::-1]
         for e, p in zip(q['ends'], (pts[0], pts[-1])):
+            if e == 'free' and fits: fits.append(None); continue
             if not isinstance(e, dict) or not ('station' in e or 'track' in e): raise Refused('track', 'only between stations and our own line so far')
             if 'station' in e: c = g.center(g.u32(g.get(STATIONS, g.station_id(self.find_station(e['station']))) + 8))[:2]; near = [i for i, v in P.items() if math.dist(v[:2], c) < 4 and min(v[2][:2]) == -1] or [i for i, v in P.items() if math.dist(v[:2], c) < 4 and v[2][2] == -1]
             else: c = tuple(v / CELL for v in e['track']); near = sorted((i for i, v in P.items() if -1 in v[2]), key=lambda i: math.dist(P[i][:2], c))[:1]
             if not near: raise Refused('track', 'no free end there')
             fits.append(min(near, key=lambda i: math.dist(P[i][:2], p)))
-        start, goal = fits; end = g.center(goal)[:2]; here = start; before = self.cash(); way = []; said = ''
+        start, goal = fits; end = g.center(goal)[:2] if goal else pts[-1]; here = start; before = self.cash(); way = []; said = ''
         for x, y in [p for p in self.corners(pts, 0.15)[1:-1] if math.dist(p, g.center(start)) > 1.5 and math.dist(p, end) > 1.5] + [end]:
             if here != start and (x, y) != end and math.dist((x, y), g.center(here)) < 1.0: continue
             seen = g.preview(here, x, y); price = seen[1] if seen else 0
@@ -167,7 +173,7 @@ class Mirror:
             r = g.lay(here, x, y)
             if r and r[0] not in (here, goal): here = r[0]; way.append([round(v * CELL, 1) for v in g.center(here)[:2]])
         q['_landed'] = dict(points=way, pieces=g.own(), how='once', track_cost=round(before - self.cash()))
-        if g.same_net(start, goal): return q['_landed']
+        if g.same_net(start, goal) if goal else math.dist(g.center(here), end) < 1.5: return q['_landed']
         if before - self.cash() < 1: raise Refused('money' if said else 'track', said or 'no drag was taken')
         raise Refused('part', said or f'{math.dist(g.center(here), end):.1f} cells short')
     def joined(self, stations, places):
@@ -179,13 +185,16 @@ class Mirror:
         if self.STRICT: return self.drag_once(q)
         if not self.twin: raise Refused('adapter', 'no second game to look at the drags')
         g, h = self.g, self.twin; pts = [(x / CELL, y / CELL) for x, y in q['points']]; new = q['_stations']; g.save(self.own + '-0.gms'); E = q['ends']
-        if any(e == 'free' or not ('station' in e or 'track' in e) for e in E): raise Refused('track', 'only between stations and our own line so far')
-        on_line = [i for i, e in enumerate(E) if 'track' in e]; place = lambda e: tuple(v / CELL for v in e['track'])
-        key = [tuple(e['station']['at']) if 'station' in e else ('track',) + tuple(e['track']) for e in E]; order = {tuple(o['station']['at']): o for o in new}; old = {k: self.find_station(e['station']) for k, e in zip(key, E) if k not in order and 'station' in e}
+        free = [i for i, e in enumerate(E) if e == 'free']
+        if len(free) == 2 or any(e != 'free' and not ('station' in e or 'track' in e) for e in E): raise Refused('track', 'one end at least has to be at a station or on our own line')
+        if free == [0]: E = q['ends'] = E[::-1]; q['points'] = q['points'][::-1]; pts = pts[::-1]; free = [1]
+        on_line = [i for i, e in enumerate(E) if e != 'free' and 'track' in e]; place = lambda e: tuple(v / CELL for v in e['track'])
+        key = [('free',) + tuple(q['points'][-1]) if e == 'free' else tuple(e['station']['at']) if 'station' in e else ('track',) + tuple(e['track']) for e in E]; order = {tuple(o['station']['at']): o for o in new}; old = {k: self.find_station(e['station']) for k, e in zip(key, E) if k not in order and e != 'free' and 'station' in e}
         def ready(which, name):
             self.twin_at(self.own + '-0.gms'); S = {}
             for i, k in enumerate(key):
                 if i in on_line: S[i] = place(E[i]); continue
+                if i in free: S[i] = None; continue
                 b = old.get(k) or (self.station(h, order[k]) if i in which else None)
                 if k in old or i in which:
                     if not b: return None
@@ -197,10 +206,10 @@ class Mirror:
             r = self.as_ordered(h, pts, both[0], both[1], q['cost'])
             if isinstance(r, str): self.say('   as ordered:', r)
             else: plan = r; places = (0, 1)
-        L = dict(ends=[('at', place(E[i])) if i in on_line else ('station', i) for i in (0, 1)], points=pts, track=q['cost'], own=True); year = g.date()[0]
+        L = dict(ends=[('at', place(E[i])) if i in on_line else ('at', pts[-1]) if i in free else ('station', i) for i in (0, 1)], points=pts, track=q['cost'], own=True); year = g.date()[0]
         st = [dict(k=i, at=tuple(v / CELL for v in k[-2:]), heading=order.get(k, {}).get('heading', 0.0), size=order.get(k, {}).get('size', 'small')) for i, k in enumerate(key)]
         for which in ((0, 1), (0,), (1,)):
-            if plan or on_line and len(which) == 1: break
+            if plan or free or on_line and len(which) == 1: break
             if len(which) == 1 and key[1 - which[0]] not in order: continue
             S = ready(which, self.own + '-plan.gms')
             if S is None: continue
@@ -230,8 +239,8 @@ class Mirror:
                 o = order[key[i]]; c = self.cash(); r = g.station_on_track(self.kind(o['size']), *st[i]['at'], reach=7)
                 if not r: said = f'no place for the station of order {o["order"]} on the track'
                 else: self.at_station[key[i]] = r[0]; done.append((o, r[0])); self.paid[r[0]] = round(c - self.cash())
-        q['_done'] = done; joined = not said and self.joined([g.station_id(self.at_station[k] if k in self.at_station else old[k]) for i, k in enumerate(key) if i not in on_line], [place(E[i]) for i in on_line])
-        way = [list(round(v * CELL, 1) for v in d[4]) for d in plan[1] if d[3]]; self.say(f'   the line by {plan[3]}: {laid:,.0f} here, {q["cost"]:,} there, joined {joined}')
+        way = [list(round(v * CELL, 1) for v in d[4]) for d in plan[1] if d[3]]; q['_done'] = done; joined = not said and self.joined([g.station_id(self.at_station[k] if k in self.at_station else old[k]) for i, k in enumerate(key) if i not in on_line and i not in free], [place(E[i]) for i in on_line] + [tuple(v / CELL for v in way[-1]) for i in free])
+        self.say(f'   the line by {plan[3]}: {laid:,.0f} here, {q["cost"]:,} there, joined {joined}')
         q['_landed'] = dict(points=way, pieces=g.own(), how=str(plan[3][0]), track_cost=round(laid))
         if said and not laid: raise Refused('money' if 'costs' in said or 'cash' in said else 'track', said)
         if not joined: raise Refused('part', said or 'the stations do not hang together')
@@ -411,7 +420,7 @@ def loop(g, twin, folder, first, turns, ask):
         was = tuple(O[0]['date'][k] for k in ('year', 'month', 'day'))
         if g.date() != was: print('turn', n, 'another day here:', g.date(), was); return
         A = m.do(O[1:]); t2 = time.time(); year = g.date()[0]; m.run_to(O[0]['until']); lines(F(n, 'answers.jsonl'), A + m.events); g.save(S(n + 1))
-        if n > first and n % 12 != 1: os.remove(f'{saves}/{S(n)}')           # one save a year is kept, and the last
+        if n > first and n % 12 != 1 and not any(a.get('answer') in ('refused', 'part') for a in A): os.remove(f'{saves}/{S(n)}')           # one save a year is kept, and the last
         print(f'turn {n} {was} cash {m.cash():,.0f} expected {O[0]["expects"]["cash"]:,} | asking {t1 - t:.0f}s orders {t2 - t1:.0f}s month {time.time() - t2:.0f}s |', '; '.join(f'{q["do"]}: {a["answer"]} {a.get("why", "")} {a.get("said", "")}'.strip() for q, a in zip(O[1:], A)), '| ' + ' ; '.join(e['question'][:80] for e in m.events) if m.events else '', flush=True)
         if g.date()[0] > year:
             with open(folder + '/books.jsonl', 'a') as f: f.write(json.dumps(m.books(year)) + '\n')

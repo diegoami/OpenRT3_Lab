@@ -1,0 +1,440 @@
+
+--- a/src/dllmain.cpp	2026-12-27 17:39:48.451655094 +0000
++++ b/src/dllmain.cpp	2026-12-28 20:33:33.500771732 +0000
+@@ -40,6 +40,19 @@
+             }
+         }
+         rt3::Log("exception stack (thread %lu):%s", GetCurrentThreadId(), line);
++        // our own code on the stack, as offsets in this DLL
++        HMODULE own = nullptr;
++        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (const char*)&LogException, &own);
++        line[0] = 0; n = 0;
++        for (const DWORD* s = esp; s < end && n < 40; ++s) {
++            DWORD o = *s - (DWORD)(UINT_PTR)own;
++            if (o < 0x1000 || o >= 0x21b000) continue;
++            const BYTE* c = (const BYTE*)(UINT_PTR)*s;
++            if (c[-5] == 0xe8 || c[-2] == 0xff || c[-3] == 0xff || c[-6] == 0xff) { wsprintfA(line + lstrlenA(line), " +%lx", o); ++n; }
++        }
++        CONTEXT* x = ep->ContextRecord;
++        for (int k = 0; k < 8; ++k) { line[0] = 0; for (int j = 0; j < 8; ++j) wsprintfA(line + lstrlenA(line), " %08lx", esp[k * 8 + j - 16]); rt3::Log("raw stack %+d:%s", (k * 8 - 16) * 4, line); }
++        rt3::Log("own stack:%s | eax %lx ecx %lx edx %lx ebx %lx esi %lx edi %lx ebp %lx", line, x->Eax, x->Ecx, x->Edx, x->Ebx, x->Esi, x->Edi, x->Ebp);
+     }
+     return EXCEPTION_CONTINUE_SEARCH;
+ }
+
+--- a/src/engine/Misc.cpp	2026-12-27 17:39:48.452222285 +0000
++++ b/src/engine/Misc.cpp	2026-12-27 18:00:01.876082467 +0000
+@@ -34,6 +34,7 @@
+ const char* __fastcall StrFind(const char* hay, const char* needle, int32_t caseSensitive);
+ template <typename T> static inline T& F(void* o, uint32_t off) { return *(T*)((uint8_t*)o + off); }
+ int32_t __fastcall Engine_ResetState_Impl(uint8_t* e);
++static inline void** Vt(void* p);
+ template <typename Fn> static inline Fn Slot(void* p, uint32_t off) { return (Fn)Vt(p)[off / 4]; }
+ void __fastcall KeyTable_Set(uint8_t* t, int, uint8_t k);
+ void __fastcall KeyTable_Clear(uint8_t* t, int, uint8_t k);
+
+--- a/src/game/Records.cpp	2026-12-27 17:39:48.466895153 +0000
++++ b/src/game/Records.cpp	2026-12-27 18:00:01.876294738 +0000
+@@ -62,6 +62,7 @@
+ uint32_t __fastcall Table_FindByName2(Collection* t, int, const char* name, int32_t);
+ 
+ // Reads a saved 100-byte name and returns the index the lookup gives for it.
++static inline void Rd(Stream st, void* p, uint32_t n);
+ template <typename Fn> static int32_t ReadIndex(Stream st, char* buf, Fn lookup) {
+     Rd(st, buf, 0x64);
+     return (int32_t)lookup(buf);
+
+--- a/src/game/TrainWindow.cpp	2026-12-27 17:39:48.470895153 +0000
++++ b/src/game/TrainWindow.cpp	2026-12-28 23:19:22.368211141 +0000
+@@ -553,7 +553,7 @@
+     buf[4] = (uint32_t)Obj_Get21(g_world);
+     buf[3] = (uint32_t)Global6d40e4();
+     uint8_t* out = (uint8_t*)buf + 0x14;
+-    for (int32_t i = 0; i < count; ++i, out += 0x33) memcpy(out, Array33_At((void*)rt3::Data(0x6d3ae8), 0, i), 0x33);
++    for (int32_t i = 0; i < count; ++i, out += 0x33) { const volatile uint32_t* from = (const volatile uint32_t*)Array33_At((void*)rt3::Data(0x6d3ae8), 0, i); volatile uint32_t* to = (volatile uint32_t*)out; for (int k = 0; k < 12; ++k) to[k] = from[k]; *(volatile uint16_t*)(to + 12) = *(const volatile uint16_t*)(from + 12); out[0x32] = ((const volatile uint8_t*)from)[0x32]; }
+     for (int32_t i = count; i > 0; --i) TrainOrders_Remove((uint8_t*)rt3::Data(0x6d3ae8), 0, 0);
+     uint8_t* gs = g_session;
+     Net_Send(gs, 0, (const char*)gs + 0x8f48, 0x16, size, (const uint8_t*)buf, 5, 0);
+
+--- a/src/hook/hook.cpp	2026-12-27 17:39:48.474895153 +0000
++++ b/src/hook/hook.cpp	2026-12-28 20:31:42.386443839 +0000
+@@ -63,6 +63,60 @@
+     return s;
+ }
+ 
++// Entry from the original's code that leaves ECX and EDX as they were. The original's callers rely here and there on a
++// callee that does not touch them; another compiler's code does touch them. The return address is put aside on a stack
++// of the thread's own (TEB ArbitraryUserPointer, fs:[14h]), so any number of arguments stays where it is.
++static void* __cdecl KeepAlloc() { return (uint8_t*)VirtualAlloc(nullptr, 1 << 20, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); }
++extern "C" __declspec(naked) void KeepExit() {
++    __asm {
++        push eax
++        push eax
++        mov eax, fs:[0x14]
++        mov ecx, [eax + 8]
++        mov [esp + 4], ecx
++        mov ecx, [eax]
++        mov edx, [eax + 4]
++        sub eax, 16
++        mov fs:[0x14], eax
++        pop eax
++        ret
++    }
++}
++extern "C" __declspec(naked) void KeepEnter() {  // [esp] the rewrite, [esp+4] the return address
++    __asm {
++        push eax
++        mov eax, fs:[0x14]
++        test eax, eax
++        jnz have
++        push ecx
++        push edx
++        call KeepAlloc
++        pop edx
++        pop ecx
++    have:
++        add eax, 16
++        mov fs:[0x14], eax
++        mov [eax], ecx
++        mov [eax + 4], edx
++        push ecx
++        mov ecx, [esp + 12]
++        mov [eax + 8], ecx
++        lea ecx, KeepExit
++        mov [esp + 12], ecx
++        pop ecx
++        pop eax
++        ret
++    }
++}
++static void* KeepStub(Entry* e) {
++    static uint8_t* code; static size_t used, cap;
++    if (!code || used + 16 > cap) { cap = 64 * 1024; code = (uint8_t*)VirtualAlloc(nullptr, cap, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE); used = 0; }
++    uint8_t* s = code + used; used += 16;
++    s[0] = 0x68; *(uint32_t*)(s + 1) = (uint32_t)(uintptr_t)e->impl;                    // push impl
++    s[5] = 0xE9; *(int32_t*)(s + 6) = (int32_t)((uintptr_t)&KeepEnter - (uintptr_t)(s + 10));  // jmp KeepEnter
++    return s;
++}
++
+ // Coverage of the original code (a replacement switched off): a one-shot INT3
+ // on the function's first byte. The first time it runs, the handler puts the
+ // byte back and resumes at the same address, so the original runs unchanged.
+@@ -280,6 +334,7 @@
+ int InstallAll(const char* iniPath) {
+     bool coverage = GetEnvironmentVariableA("RT3RE_COVERAGE", nullptr, 0) != 0;
+     int n = 0, total = 0;
++    const bool keep = GetEnvironmentVariableA("RT3RE_KEEP", nullptr, 0) != 0;
+     for (Entry* e = g_head; e; e = e->next) {
+         ++total;
+         // Default on (or "default" under [replace]); "name=0" keeps the original.
+@@ -296,7 +351,7 @@
+             }
+             continue;
+         }
+-        if (WriteJmp(e->addr, coverage ? MakeCountingStub(e) : e->impl)) ++n;
++        if (WriteJmp(e->addr, coverage ? MakeCountingStub(e) : keep ? KeepStub(e) : e->impl)) ++n;
+     }
+     if (g_numProbes) AddVectoredExceptionHandler(1, ProbeHit);
+     g_allOurOwn = total > 0 && n == total;
+
+--- a/src/hook/hook.h	2026-12-27 17:39:48.475736474 +0000
++++ b/src/hook/hook.h	2026-12-27 17:59:54.616203411 +0000
+@@ -99,7 +99,7 @@
+ // lies in .rdata, else a itself. Constants, tables and strings come from the
+ // copy (no code compares those pointers or keeps them in a saved game; the
+ // game checks match); vtables still are exe addresses.
+-extern "C" const unsigned char g_rt3Rdata[];
++extern "C" const unsigned char g_rt3Rdata[0x24adc];
+ namespace rt3 {
+ constexpr uint32_t kRdataStart = 0x5c8000u, kRdataSize = 0x24adcu;
+ // The exe address a pointer into the copy stands for (other pointers unchanged).
+
+--- a/tests/difftest.cpp	2026-12-27 17:39:48.475825247 +0000
++++ b/tests/difftest.cpp	2026-12-28 22:39:18.715752384 +0000
+@@ -68,6 +68,7 @@
+     }
+     g_out = fopen(logName, "w");
+     SetUnhandledExceptionFilter(OnCrash);
++    { char v[8] = ""; GetEnvironmentVariableA("LAB_FPU", v, sizeof v); if (v[0]) { unsigned short cw = v[0] == '2' ? 0x7f : 0x27f; __asm { fldcw cw } } }  // LAB_FPU=24: single precision, as Direct3D leaves it on Windows
+     _set_invalid_parameter_handler(OnInvalidParameter);
+     const char* filter = strstr(cmdLine, "--filter=");
+     char want[2048] = "";
+
+--- a/tests/test_aa_trap.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/test_aa_trap.cpp	2026-12-28 23:13:10.035663546 +0000
+@@ -0,0 +1,15 @@
++#include "../lab/trap.h"
++#pragma section(".lfinf", read, write)
++#define OUTSIDE __declspec(allocate(".lfinf"))      // test_leaves write-protects all other data and puts it back after a call
++OUTSIDE LabTrap* LabTrap::top = nullptr;
++OUTSIDE static EXCEPTION_RECORD g_rec = {}; OUTSIDE static CONTEXT g_ctx = {}; OUTSIDE static EXCEPTION_POINTERS g_ptr = { &g_rec, &g_ctx };
++unsigned long LabTrap_Code() { return g_rec.ExceptionCode; }
++EXCEPTION_POINTERS* LabTrap_Info() { return &g_ptr; }
++static __attribute__((noinline)) void Back() { LabTrap* t = LabTrap::top; LabTrap::top = t->up; __builtin_longjmp(t->buf, 1); }
++static LONG CALLBACK Handler(EXCEPTION_POINTERS* p) {
++    if (!LabTrap::top || !(p->ExceptionRecord->ExceptionCode & 0x80000000)) return EXCEPTION_CONTINUE_SEARCH;
++    g_rec = *p->ExceptionRecord; g_ctx = *p->ContextRecord;
++    p->ContextRecord->Esp = (p->ContextRecord->Esp - 0x200) & ~15u; p->ContextRecord->Eip = (DWORD)(void*)&Back; p->ContextRecord->EFlags &= ~0x400u;
++    return EXCEPTION_CONTINUE_EXECUTION;
++}
++LabTrap::LabTrap() : up(top) { static void* once = AddVectoredExceptionHandler(1, Handler); (void)once; top = this; }
+
+--- a/tests/test_dialog_flow.cpp	2026-12-27 17:39:48.475950900 +0000
++++ b/tests/test_dialog_flow.cpp	2026-12-28 21:45:14.536097071 +0000
+@@ -260,10 +260,10 @@
+     return EXCEPTION_EXECUTE_HANDLER;
+ }
+ void Invoke(void* fn, int kind) {
+-    __try {
++    LAB_TRY {
+         if (!kind) ((void(__fastcall*)(int32_t, int32_t, int32_t))fn)(g_value, g_extra, g_keep);
+         else ((void(__fastcall*)(uint8_t*, int, int32_t))fn)(g_f.dialog, 0, g_choice);
+-    } __except(Catch(GetExceptionInformation())) {}
++    } LAB_EXCEPT(Catch(GetExceptionInformation())) {}
+ }
+ void Cases(int kind) {
+     uint32_t saved[13]; uint8_t scores[0x850];
+
+--- a/tests/test_dialog_selection.cpp	2026-12-27 17:39:48.475950900 +0000
++++ b/tests/test_dialog_selection.cpp	2026-12-28 21:45:14.538828198 +0000
+@@ -113,8 +113,8 @@
+     return EXCEPTION_EXECUTE_HANDLER;
+ }
+ void Invoke(void* fn) {
+-    __try { ((void(__fastcall*)(uint8_t*, int, int32_t))fn)(g_f.dialog, 0, g_choice); }
+-    __except(Catch(GetExceptionInformation())) {}
++    LAB_TRY { ((void(__fastcall*)(uint8_t*, int, int32_t))fn)(g_f.dialog, 0, g_choice); }
++    LAB_EXCEPT(Catch(GetExceptionInformation())) {}
+ }
+ }
+ DIFFTEST(game_MpDialogSelectMode) {
+
+--- a/tests/test_leaves.cpp	2026-12-27 17:39:48.475950900 +0000
++++ b/tests/test_leaves.cpp	2026-12-28 23:21:22.784166839 +0000
+@@ -191,7 +191,7 @@
+ 
+ // A call that runs over 2 s (an endless loop the original has as well, such
+ // as a list walk without an end check) is stopped: the watchdog moves the test
+-// thread to TimeoutTrap, whose exception the call's __except takes.
++// thread to TimeoutTrap, whose exception the call's LAB_EXCEPT takes.
+ const DWORD kTimeout = 0xe0001eaf;
+ LEAF_STATE HANDLE g_testThread;
+ LEAF_STATE volatile LONG g_callStart;  // GetTickCount at the call, 0 outside one
+@@ -271,12 +271,12 @@
+ uint32_t Call(const void* fn, uint32_t rc, uint32_t rd, const uint32_t* a, int fp, uint64_t* f, int* faulted) {
+     *faulted = 0;
+     DWORD code = 0;
+-    __try {
++    LAB_TRY {
+         g_callStart = (LONG)GetTickCount() | 1;
+         const uint32_t r = CallRaw(fn, rc, rd, a, fp, f);
+         g_callStart = 0;
+         return r;
+-    } __except (Filter(GetExceptionInformation(), code = GetExceptionCode())) {
++    } LAB_EXCEPT (Filter(GetExceptionInformation(), code = GetExceptionCode())) {
+         g_callStart = 0;
+         if (g_guardHit) {
+             DWORD o;
+@@ -345,7 +345,8 @@
+     // RT3RE_LEAF=<name>: only that leaf, with every case's result in the log.
+     char only[64] = "";
+     GetEnvironmentVariableA("RT3RE_LEAF", only, sizeof only);
+-    for (int c = 0; c < kNumLeafCases; ++c) {
++    char span[32] = ""; int from = 0, to = kNumLeafCases; GetEnvironmentVariableA("LAB_LEAVES", span, sizeof span); if (span[0]) sscanf(span, "%d-%d", &from, &to); if (to > kNumLeafCases) to = kNumLeafCases;
++    for (int c = from; c < to; ++c) {
+         const LeafCase& lc = kLeafCases[c];
+         const void* ours = hook::Find(lc.exe);
+         if (!ours) continue;
+
+--- a/tests/test_misc_fakes.cpp	2026-12-27 17:39:48.475950900 +0000
++++ b/tests/test_misc_fakes.cpp	2026-12-28 21:45:14.543817558 +0000
+@@ -454,9 +454,9 @@
+     return 1;
+ }
+ int CallFatal(void* fn, const char* msg) {
+-    __try {
++    LAB_TRY {
+         ((void(__fastcall*)(const char*))fn)(msg);
+-    } __except (GetExceptionCode() == 0xe0000123 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
++    } LAB_EXCEPT (GetExceptionCode() == 0xe0000123 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+         return 1;
+     }
+     return 0;
+
+--- a/tests/test_render.cpp	2026-12-27 17:39:48.475950900 +0000
++++ b/tests/test_render.cpp	2026-12-28 23:35:00.131672017 +0000
+@@ -1096,6 +1096,7 @@
+         g_constLog.n = 0;
+         Renderer_SetShaderConstants(r);
+         EXPECT_EQ(a.n, g_constLog.n, "call count");
++        { const uint32_t* x = (const uint32_t*)a.calls; const uint32_t* y = (const uint32_t*)g_constLog.calls; int shown = 0; for (size_t k = 0; k < sizeof a.calls[0] * a.n / 4 && shown < 3; ++k) if (x[k] != y[k]) { fprintf(g_out, "  [it %d word %d %08x %08x]\n", it, (int)k, x[k], y[k]); ++shown; } }
+         EXPECT_EQ(memcmp(a.calls, g_constLog.calls, sizeof a.calls[0] * a.n), 0, "constants iteration %d", it);
+     }
+ }
+@@ -11106,6 +11107,7 @@
+             static std::vector<std::string> tx[2];
+             tx[side] = g_texts[side];
+             g_texts[side].clear();
++            if (side) for (size_t k = 0; k < tx[0].size() || k < tx[1].size(); ++k) { std::string o = k < tx[0].size() ? tx[0][k] : "(none)", u = k < tx[1].size() ? tx[1][k] : "(none)"; if (o != u) { fprintf(g_out, "  [text %d of %d/%d: orig <%.60s> ours <%.60s>]\n", (int)k, (int)tx[0].size(), (int)tx[1].size(), o.c_str(), u.c_str()); break; } }
+             if (side) EXPECT_EQ(tx[0] == tx[1], true, "mode %d texts iteration %d", mode, it);
+             for (int k = 0; k < 2; ++k) *(uint32_t*)(mgr[side] + k * 4) = *(uint32_t*)(mgr[side] + k * 4) != 0;
+             memset(heads[side], 0, sizeof heads[side]);
+
+--- a/tests/test_stream.cpp	2026-12-27 17:39:48.475950900 +0000
++++ b/tests/test_stream.cpp	2026-12-28 21:43:28.161666952 +0000
+@@ -8,6 +8,8 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <algorithm>
++using std::min; using std::max;
+ #include <string>
+ #include <vector>
+ 
+@@ -87,7 +89,7 @@
+     Stream s = a.open(p0.c_str(), kStreamWriteFile, 0, 0);
+     t.V(s); t.Record(s);
+     auto d = Data(1, 5000);
+-    for (size_t off = 0; off < d.size(); off += 777) a.write(s, d.data() + off, (uint32_t)min((size_t)777, d.size() - off), 0);
++    for (size_t off = 0; off < d.size(); off += 777) a.write(s, d.data() + off, (uint32_t)(d.size() - off < 777 ? d.size() - off : 777), 0);
+     a.writeU32(s, 0xdeadbeef);
+     a.close(s); t.Record(s); t.File(p0);
+ 
+
+--- a/tests/test_train_engine_swap.cpp	2026-12-27 17:39:48.478895153 +0000
++++ b/tests/test_train_engine_swap.cpp	2026-12-28 21:45:14.546407726 +0000
+@@ -303,8 +303,8 @@
+     return EXCEPTION_EXECUTE_HANDLER;
+ }
+ void Invoke(void* fn) {
+-    __try { ((void(__fastcall*)(uint8_t*, int, uint32_t, int32_t))fn)(g_f.train, 0, g_type, g_free); }
+-    __except(Catch(GetExceptionInformation())) {}
++    LAB_TRY { ((void(__fastcall*)(uint8_t*, int, uint32_t, int32_t))fn)(g_f.train, 0, g_type, g_free); }
++    LAB_EXCEPT(Catch(GetExceptionInformation())) {}
+ }
+ void RunCases() {
+     uint32_t saved[7];
+
+--- a/tests/test_train_initialization.cpp	2026-12-27 17:39:48.478895153 +0000
++++ b/tests/test_train_initialization.cpp	2026-12-28 21:45:14.549349099 +0000
+@@ -216,10 +216,10 @@
+ void Invoke(void* fn, bool place) {
+     __asm fninit
+     __asm fldcw g_cw
+-    __try {
++    LAB_TRY {
+         if (place) ((void(__fastcall*)(uint8_t*, int, uint32_t, uint8_t*))fn)(g_f.train, 0, g_type, g_f.node);
+         else ((void(__fastcall*)(uint8_t*))fn)(g_f.train);
+-    } __except(Catch(GetExceptionInformation())) {}
++    } LAB_EXCEPT(Catch(GetExceptionInformation())) {}
+     uint16_t cw; __asm fnstcw cw
+     g_f.cw = cw;
+ }
+
+--- a/tests/test_train_loading.cpp	2026-12-27 17:39:48.478895153 +0000
++++ b/tests/test_train_loading.cpp	2026-12-28 21:45:14.552074064 +0000
+@@ -195,10 +195,10 @@
+ void Invoke(void* fn) {
+     __asm fninit
+     __asm fldcw g_cw
+-    __try {
++    LAB_TRY {
+         g_f.result = ((int32_t(__fastcall*)(uint8_t*, int, uint8_t*, uint32_t*))fn)(
+             g_f.train, 0, g_f.station, &g_f.destination);
+-    } __except(Catch(GetExceptionInformation())) {}
++    } LAB_EXCEPT(Catch(GetExceptionInformation())) {}
+     uint16_t cw; __asm fnstcw cw
+     g_f.cw = cw;
+ }
+
+--- a/tests/test_train_station.cpp	2026-12-27 17:39:48.478895153 +0000
++++ b/tests/test_train_station.cpp	2026-12-28 21:45:14.554782994 +0000
+@@ -291,8 +291,8 @@
+ void Invoke(void* fn) {
+     __asm { fninit }
+     __asm { fldcw g_cw }
+-    __try { g_f.result = ((int32_t(__fastcall*)(uint8_t*, int, int32_t))fn)(g_f.train, 0, g_force); }
+-    __except(Catch(GetExceptionInformation())) {}
++    LAB_TRY { g_f.result = ((int32_t(__fastcall*)(uint8_t*, int, int32_t))fn)(g_f.train, 0, g_force); }
++    LAB_EXCEPT(Catch(GetExceptionInformation())) {}
+     uint16_t cw; __asm fnstcw cw
+     g_f.cw = cw;
+ }
+
+--- a/tests/test_ui.cpp	2026-12-27 17:39:48.490895153 +0000
++++ b/tests/test_ui.cpp	2026-12-28 22:53:15.791493152 +0000
+@@ -8966,6 +8966,7 @@
+             sprintf(tail, " w%08x", *(uint32_t*)(world + 0x4caa));
+             lg[side] += tail;
+         }
++        if (it < 2) { unsigned short cw; __asm { fnstcw cw } fprintf(g_out, "  [cw %x]\n", cw); }
+         CompareLogs(lg[0], lg[1], "industry produce", it);
+         auto firstDiff = [](const uint8_t* a, const uint8_t* b, size_t n) {
+             for (size_t k = 0; k < n; ++k)
+@@ -10541,20 +10542,30 @@
+ int32_t B6Rect(uint32_t fn, const int32_t* r) {
+     int32_t v;
+     __asm {
++        push ebx
++        push esi
++        push edi
+         mov eax, r
+         call fn
++        pop edi
++        pop esi
++        pop ebx
+         mov v, eax
+     }
+     return v;
+ }
+-int32_t B6Near(uint32_t fn, float* out, int32_t cx, int32_t cy) {
++int32_t B6Near(uint32_t fn, float* out, int32_t cellX, int32_t cellY) {
+     int32_t v;
+     __asm {
+         push ebx
+-        push cy
+-        push cx
++        push esi
++        push edi
++        push cellY
++        push cellX
+         mov ebx, out
+         call fn
++        pop edi
++        pop esi
+         pop ebx
+         mov v, eax
+     }
+@@ -12440,7 +12451,7 @@
+     t.Add(0x468a10, (void*)&rt3::RegKey_GetString, (void*)&FakeB26Get);
+     t.Add(0x468740, (void*)&rt3::HandleObj_Destruct, (void*)&RecB26Close);
+     t.Add(0x518de0, (void*)&rt3::FormatText, (void*)&FakeIpFormat);
+-    static const char* cmds[] = { "\"C:\netscape\netscape.exe\" \"%1\"", "C:\NETSCAPE.exe -url %1", "iexplore.exe -nohome",
++    static const char* cmds[] = { "\"C:\netscape\netscape.exe\" \"%1\"", "C:NETSCAPE.exe -url %1", "iexplore.exe -nohome",
+                                   "\"wordpad.exe\" \"%1\"", "write.exe \"%1", "netsc \"%1\" x", "plain" };
+     for (int it = 0; it < 400; ++it) {
+         int32_t kind = (int32_t)(Rnd() % 4) - 1;
+@@ -60442,9 +60453,9 @@
+ // like any other: both sides must fault the same way.
+ uint32_t GenCall(const void* fn, uint32_t rc, uint32_t rd, const uint32_t* a, int fp, double* f) {
+     const unsigned cw = _control87(0, 0);
+-    __try {
++    LAB_TRY {
+         return GenCallRaw(fn, rc, rd, a, fp, f);
+-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
++    } LAB_EXCEPT (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+         _fpreset();
+         _control87(cw, 0xffffffff);
+         if (f) *f = 0;
+@@ -71686,9 +71697,9 @@
+ // An empty order list faults in both (current index -1): a result too.
+ int32_t B484CreateSafe(const void* target, const uint8_t* data) {
+     const unsigned cw = _control87(0, 0);
+-    __try {
++    LAB_TRY {
+         return B484Create(target, data);
+-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
++    } LAB_EXCEPT (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+         _fpreset();
+         _control87(cw, 0xffffffff);
+         return 0x0bad;

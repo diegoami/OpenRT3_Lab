@@ -28,7 +28,7 @@ With `MIRROR_STRICT=1` a station stands exactly where it was ordered or is refus
 
 ## Which original the fork was rebuilt from
 
-The fork calls it 1.06. There are two programs with the same build date, 8 September 2004, that differ in 936 places: one saves games as version 9701 or 9801, the other, patched later by players, always as 9901. **The fork agrees with the first.** Held against the second, 74 of its tests fail for that reason alone or for others beside it; against the first, 12.
+The fork calls it 1.06. There are two programs with the same build date, 8 September 2004, that differ in 936 places: one saves games as version 9701 or 9801, the other, patched later by players, always as 9901. **The fork agrees with the first.** Held against the second, 74 of its tests fail for that reason alone or for others beside it; against the first, 9.
 
 ## The fork beside the original, with a whole railway in it
 
@@ -49,7 +49,7 @@ The original parts from itself as far as the fork parts from it. One game each: 
 
 ## The fork's own tests in this build
 
-`labbuild/` builds the fork and its tests with clang under Linux, and runs them under Wine beside the original's functions. **849 of 861 agree, 12 do not** (2026-12-28).
+`labbuild/` builds the fork and its tests with clang under Linux, and runs them under Wine beside the original's functions. **852 of 861 agree, 9 do not** (2026-12-28), and each of the nine has its reason, none of which touches play.
 
 | File | Tests | Agree |
 | --- | --- | --- |
@@ -57,7 +57,7 @@ The original parts from itself as far as the fork parts from it. One game each: 
 | test_containers.cpp | 4 | 4 |
 | test_dialog_flow.cpp | 2 | 2 |
 | test_dialog_selection.cpp | 1 | 1 |
-| test_engine.cpp | 3 | 2 |
+| test_engine.cpp | 3 | 3 |
 | test_forwarders.cpp | 9 | 9 |
 | test_leaves.cpp | 1 | 0 |
 | test_map_lifecycle.cpp | 2 | 2 |
@@ -84,15 +84,32 @@ The original parts from itself as far as the fork parts from it. One game each: 
 
 | Does not agree | Result | Reason |
 | --- | --- | --- |
-| engine_UiPrimitives | no answer | **open**: gives no answer here (drawing) |
-| leaves_all | HANGS | **open**: gives no answer here. It goes through many small functions at once |
 | render_SetShaderConstants | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
 | game_TrackToolBulldoze | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
 | game_TrainReplaceEngine | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
 | game_TrainPlaceInitialEngine | FAIL | only a marker bit or the sign of a number that is no number (0x7f8…, 0x7fd…); the test puts such numbers in |
 | save_ByteStreams | CRASH | asks whether the processor knows an old AMD instruction; it does not here, and the fault is not caught |
-| render_TerrainRefreshWaterFlow | FAIL | **open**: which way the water seems to flow; it agreed one build earlier |
-| game_SmallCallbacksb449 | FAIL | **open**: a message of games between several people (upgrading trains) |
 | game_SmallCallbacksb461 | FAIL | a narrow number handed over in a wide slot: the upper half differs, the function called reads the lower alone |
 | game_SmallCallbacksb481 | FAIL | a narrow number handed over in a wide slot: the upper half differs, the function called reads the lower alone |
 | game_SmallCallbacksb500 | FAIL | a narrow number handed over in a wide slot: the upper half differs, the function called reads the lower alone |
+| leaves_all | 1,201 of 1,203 functions agree | in the other two, Map_MarkTileDirty and Terrain_ShadeVertex, the original breaks off on nonsense (no map; a place far outside), and the fork does not |
+
+What agrees only since it was looked at: which way the water flows (the compiler kept numbers on the x87's stack of eight while a piece of the game's machine code needed it: mended for every such piece); a number beyond two thousand million made whole; one message of games between several people (the test hands over memory that overlaps). `game_WindowLoad` reads the folder of saved games and differs while another game saves there.
+
+## Games that do not count
+
+A game is discarded for a fault of the adapter found in its log, never for its result. Every whole or broken-off game is here.
+
+| Game | Result | Counts? |
+| --- | --- | --- |
+| South East USA, start 1, 1835 to 1849 (seusa4) | lost | no: "adapter" was answered in 1843 and 1844, which made the bot give up that kind of order for good |
+| South East USA, start 2 (seusa5) | broken off in December 1845 | no: the disk was full; its first line was spoilt by the adapter as well |
+| South East USA, start 2 (seusa6) | broken off in June 1845 | no: the first line was laid otherwise than it was tried |
+| South East USA, start 2 (seusa7) | lost | no: a line of 1840 refused for money that was there; two games overwrote each other's working saves in 1849 |
+| South East USA, start 1, ten years (seusa1 to seusa3) | not played to the end | no: trials while the adapter was written |
+| Crossing the Alps, start 1 (reh-alps) | broken off in 1905 | no: lines to a free end were not made yet, refused 37 times |
+
+| South East USA, start 9 (reh-se) | stopped in June 1836 | no: a branch into the middle of our own line, refused by the adapter |
+| Crossing the Alps, start 1 once more (reh-alps2) | broken off in December 1885 | no: the bot wanted track taken up, for which the orders had no word |
+
+**So no whole game counts yet.** In a rehearsal every refusal is looked at: by the game's own rule, or by the adapter. How to go on is in [HANDOVER.md](HANDOVER.md).
