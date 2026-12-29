@@ -40,7 +40,7 @@ Steps 2 to 9 were tried so from an empty folder on 2026-12-29, 00:00 UTC, three 
 
 ## Two games beside each other
 
-Tried: two games in the original, four copies, for half an hour. Give each game its own two copies (`cp -al $LAB/a $LAB/c`, then a port and screen of its own) and its own name. They may share `saves`. Four processors carry two games, or one game and the tests.
+Tried: two games in the original, four copies, for some twenty minutes. Give each game its own two copies (`cp -al $LAB/a $LAB/c`, then a port and screen of its own) and its own name. They may share `saves`. Four processors carry two games, or one game and the tests.
 
 ## What it costs
 
