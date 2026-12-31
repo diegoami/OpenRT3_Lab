@@ -81,6 +81,8 @@ Tried: two games in the original, four copies, for some twenty minutes. Give eac
 - **The texts for the build** are to be dumped with no language file loaded, from the menu.
 - `game_WindowLoad` lists the folder of saves: it fails while another game saves there.
 - The British Isles hang while they load under the remote control; not looked into.
+- **After the machine has slept** the screens are dead and their files remain, and the game breaks off at the start. `start.sh` clears those files since 2026-12-31.
+- **For pictures, look at one first.** With the Wine folder of the archive the game's window was two dots high and every picture black on 2026-12-31, for the original as for OpenRT3, while it calculated as ever (`info` tells the window's size). The same copy with a Wine folder made anew on this machine (`WINEPREFIX=<folder> wineboot -i`) drew as it should. Why the older one does not is not known; the mirror needs no pictures.
 - Stop only your own copies: `host/stop.sh <copy>`.
 
 ## In the private store

@@ -5,6 +5,7 @@ set -e; HERE=$(cd "$(dirname "$0")"; pwd); game=$(cd "$1"; pwd); mkdir -p "${LAB
 d=$LAB/prefix/dosdevices; mkdir -p $d; rm -f $d/com* $d/z: $d/c:; ln -s ../drive_c $d/c:; ln -s / $d/z:          # Wine's drives: the archive may have lost these links
 for c in a b lab; do
   [ -d $LAB/$c ] || cp -al "$game" $LAB/$c || cp -a "$game" $LAB/$c          # hard links: the copies take no room
+  for f in $LAB/$c/Data/Configuration/*; do cp -p "$f" "$f.own" && mv -f "$f.own" "$f"; done          # the game writes its settings: each copy has its own, not a link to one file
   rm -rf "$LAB/$c/Saved Games"; ln -s ../saves "$LAB/$c/Saved Games"
 done
 python3 $HERE/lab_exe.py $LAB/a/RT3.exe $LAB/lab/RT3.exe
